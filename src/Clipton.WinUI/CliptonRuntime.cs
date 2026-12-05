@@ -2599,7 +2599,8 @@ public sealed class CliptonRuntime : IDisposable
 
         if (includeSearchCommand && menuItems.Count > 0)
         {
-            menuItems.Add(new QuickMenuItem(
+            // Leave the newest item first so the initial keyboard action remains a paste.
+            menuItems.Insert(1, new QuickMenuItem(
                 Translate("SearchHistory"),
                 string.Empty,
                 string.Empty,

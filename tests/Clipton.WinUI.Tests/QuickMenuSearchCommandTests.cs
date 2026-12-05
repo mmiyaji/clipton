@@ -7,7 +7,7 @@ public sealed class QuickMenuSearchCommandTests
     [Theory]
     [InlineData("en", "Search history", 3, "Ctrl+S", false)]
     [InlineData("ja", "\u5C65\u6B74\u3092\u691C\u7D22", 8, "Ctrl+F", true)]
-    public void DefaultMenu_SearchCommandFollowsHistory(string locale, string label, int historyCount, string shortcut, bool includesFolders)
+    public void DefaultMenu_SearchCommandFollowsNewestItem(string locale, string label, int historyCount, string shortcut, bool includesFolders)
     {
         using var runtime = CreateRuntime();
         runtime.Settings.Locale = locale;
@@ -25,18 +25,17 @@ public sealed class QuickMenuSearchCommandTests
         var search = Assert.Single(items, item => item.Title == label);
         var searchIndex = items.IndexOf(search);
 
-        Assert.Equal(includesFolders ? 7 : historyCount, searchIndex);
+        Assert.Equal(1, searchIndex);
         Assert.Equal($"payload {historyCount - 1}", items[0].Title);
         Assert.True(items[0].IsNumberShortcutEnabled);
-        Assert.Equal(includesFolders, items[searchIndex - 1].IsFolder);
+        Assert.Equal($"payload {historyCount - 2}", items[2].Title);
+        var snippetIndex = items.FindIndex(item => item.Title == "Test snippet");
+        Assert.True(items[snippetIndex - 1].IsSeparator);
         if (includesFolders)
         {
-            Assert.Equal("6-7", items[searchIndex - 2].Title);
-            Assert.Equal(runtime.Translate("PinnedHistory"), items[searchIndex - 1].Title);
+            Assert.Equal("6-7", items[snippetIndex - 3].Title);
+            Assert.Equal(runtime.Translate("PinnedHistory"), items[snippetIndex - 2].Title);
         }
-
-        Assert.True(items[searchIndex + 1].IsSeparator);
-        Assert.Equal("Test snippet", items[searchIndex + 2].Title);
         Assert.Equal(shortcut, search.KeyboardShortcut);
         Assert.False(search.IsNumberShortcutEnabled);
         Assert.False(search.IsFolder);

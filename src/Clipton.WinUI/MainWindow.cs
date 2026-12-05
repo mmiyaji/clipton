@@ -187,7 +187,6 @@ public sealed class MainWindow : Window
     private readonly TextBox _historySearchBox = new();
     private readonly FontIcon _historySearchIcon = new();
     private readonly Button _advancedHistorySearchButton = new();
-    private readonly Button _clearHistorySearchButton = new();
     private readonly Button _clearHistoryFiltersButton = new();
     private readonly TextBlock _historyFilterSummaryText = Description();
     private readonly StackPanel _historyAdvancedSearchPanel = new() { Spacing = 10 };
@@ -759,7 +758,6 @@ public sealed class MainWindow : Window
         _historySearchBox.PlaceholderText = t("SearchPlaceholder");
         SetCommandButton(_advancedHistorySearchButton, "\uE71C", t("AdvancedSearch"));
         UpdateAdvancedHistorySearchButtonState();
-        SetCommandButton(_clearHistorySearchButton, "\uE711", t("ClearSearch"));
         SetCommandButton(_clearHistoryFiltersButton, "\uE711", t("ClearSearch"));
         RefreshHistoryFilterToggleVisuals();
         _loadMoreHistoryButton.Content = string.Format(t("LoadMoreHistory"), 0);
@@ -937,7 +935,6 @@ public sealed class MainWindow : Window
         SetAutomationId(_clipboardCaptureDelayBox, "ClipboardCaptureDelayComboBox");
         SetAutomationId(_historySearchBox, "HistorySearchBox");
         SetAutomationId(_advancedHistorySearchButton, "HistoryFiltersButton");
-        SetAutomationId(_clearHistorySearchButton, "ClearHistorySearchButton");
         SetAutomationId(_clearHistoryFiltersButton, "ClearHistoryFiltersButton");
         SetAutomationId(_historyTypeTextFilter, "HistoryFilterText");
         SetAutomationId(_historyTypeRichFilter, "HistoryFilterRichText");
@@ -1687,18 +1684,13 @@ public sealed class MainWindow : Window
         _advancedHistorySearchButton.Padding = new Thickness(12, 0, 12, 0);
         _advancedHistorySearchButton.Opacity = 0.72;
         _advancedHistorySearchButton.Click += (_, _) => ToggleAdvancedHistorySearch();
-        _clearHistorySearchButton.MinHeight = SearchControlHeight;
-        _clearHistorySearchButton.Height = SearchControlHeight;
-        _clearHistorySearchButton.Click += (_, _) => ClearHistorySearch();
 
         BuildHistoryAdvancedSearchPanel();
 
         var row = new StackPanel { Spacing = 8 };
         row.Children.Add(_historySearchHost);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        actions.Children.Add(_advancedHistorySearchButton);
-        actions.Children.Add(_clearHistorySearchButton);
-        row.Children.Add(actions);
+        _advancedHistorySearchButton.HorizontalAlignment = HorizontalAlignment.Left;
+        row.Children.Add(_advancedHistorySearchButton);
 
         return new StackPanel
         {
@@ -2283,11 +2275,6 @@ public sealed class MainWindow : Window
         RefreshItemsIncremental();
     }
 
-    private void ClearHistorySearch()
-    {
-        ApplyHistorySearch(string.Empty);
-    }
-
     private void ClearHistoryFilters()
     {
         ApplyHistorySearch(BuildHistorySearchTextBoxValue(_pendingHistorySearchQuery));
@@ -2525,8 +2512,6 @@ public sealed class MainWindow : Window
         if (_historySearchDebouncing)
         {
             _historySearchStatusText.Visibility = Visibility.Collapsed;
-            _clearHistorySearchButton.Visibility = string.IsNullOrWhiteSpace(_pendingHistorySearchQuery)
-                ? Visibility.Collapsed : Visibility.Visible;
             return;
         }
 
@@ -2545,7 +2530,6 @@ public sealed class MainWindow : Window
             return;
         }
 
-        _clearHistorySearchButton.Visibility = hasQuery ? Visibility.Visible : Visibility.Collapsed;
         var displayQuery = BuildHistorySearchTextBoxValue(_historySearchQuery);
         if (!string.Equals(_historySearchBox.Text, displayQuery, StringComparison.Ordinal))
         {
@@ -5368,7 +5352,8 @@ public sealed class MainWindow : Window
         _updatingSnippetTreeSelection = false;
     }
 
-    private async Task OpenSnippetEditorAsync(SnippetItemViewModel? existing, string folder, string name, string text)
+    private async Task OpenSnippetEditorAsync(
+        SnippetItemViewModel? existing, string folder, string name, string text, SnippetEditorDraft? baseline = null)
     {
         var version = _runtime.ProtectedAccessVersion;
         if (!_runtime.CanUseProtectedData(version))
@@ -5376,6 +5361,7 @@ public sealed class MainWindow : Window
             return;
         }
 
+        var initial = baseline ?? new SnippetEditorDraft(folder, name, text);
         var folderBox = SnippetEditorTextBox(folder, "Work/Templates");
         var nameBox = SnippetEditorTextBox(name);
         var textBox = SnippetEditorTextBox(text);
@@ -5408,16 +5394,17 @@ public sealed class MainWindow : Window
             }
         };
 
+        var editorScroll = new ScrollViewer
+        {
+            Content = content,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
         var dialog = new ContentDialog
         {
             Title = _runtime.Translate(existing is null ? "NewSnippet" : "SnippetEditor"),
-            Content = new ScrollViewer
-            {
-                Content = content,
-                HorizontalScrollMode = ScrollMode.Disabled,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-            },
+            Content = editorScroll,
             PrimaryButtonText = _runtime.Translate("Save"),
             CloseButtonText = _runtime.Translate("Cancel"),
             DefaultButton = ContentDialogButton.Primary,
@@ -5443,8 +5430,103 @@ public sealed class MainWindow : Window
             nameBox.SelectAll();
         };
 
+        // WinUI allows only one content dialog per XamlRoot. Keep the live editor
+        // and its fields attached, and present the confirmation in the same dialog.
+        var title = dialog.Title;
+        var keepEditing = new Button { Content = _runtime.Translate("KeepEditingSnippet") };
+        var discard = new Button { Content = _runtime.Translate("DiscardSnippetChanges") };
+        SetAutomationId(keepEditing, "KeepEditingSnippetButton");
+        SetAutomationId(discard, "DiscardSnippetChangesButton");
+        if (Application.Current.Resources["AccentButtonStyle"] is Style accentButtonStyle)
+        {
+            keepEditing.Style = accentButtonStyle;
+        }
+
+        var confirmation = new StackPanel
+        {
+            Spacing = 16,
+            Visibility = Visibility.Collapsed,
+            Children =
+            {
+                DescriptionText("DiscardSnippetChangesMessage", wrapping: TextWrapping.Wrap),
+                new StackPanel
+                {
+                    Spacing = 8,
+                    Children = { keepEditing, discard }
+                }
+            }
+        };
+        dialog.Content = new Grid { Children = { editorScroll, confirmation } };
+        var confirming = false;
+        var explicitlyDiscarded = false;
+        Control? priorFocus = null;
+
+        void ResumeEditing()
+        {
+            confirming = false;
+            confirmation.Visibility = Visibility.Collapsed;
+            editorScroll.Visibility = Visibility.Visible;
+            dialog.Title = title;
+            dialog.PrimaryButtonText = _runtime.Translate("Save");
+            dialog.CloseButtonText = _runtime.Translate("Cancel");
+            dialog.DefaultButton = ContentDialogButton.Primary;
+            UpdateSaveState();
+            dialog.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!confirming && _runtime.CanUseProtectedData(version))
+                {
+                    (priorFocus ?? nameBox).Focus(FocusState.Programmatic);
+                }
+            });
+        }
+
+        keepEditing.Click += (_, _) => ResumeEditing();
+        discard.Click += (_, _) =>
+        {
+            explicitlyDiscarded = true;
+            dialog.Hide();
+        };
+        dialog.Closing += (_, args) =>
+        {
+            if (explicitlyDiscarded || !_runtime.CanUseProtectedData(version)
+                || (!confirming && args.Result == ContentDialogResult.Primary))
+            {
+                return;
+            }
+
+            if (confirming)
+            {
+                args.Cancel = true;
+                ResumeEditing();
+                return;
+            }
+
+            if (!initial.HasChanges(folderBox.Text, nameBox.Text, textBox.Text))
+            {
+                return;
+            }
+
+            args.Cancel = true;
+            var focused = FocusManager.GetFocusedElement(dialog.XamlRoot);
+            priorFocus = focused is TextBox input && (input == folderBox || input == nameBox || input == textBox) ? input : null;
+            confirming = true;
+            editorScroll.Visibility = Visibility.Collapsed;
+            confirmation.Visibility = Visibility.Visible;
+            dialog.Title = _runtime.Translate("DiscardSnippetChangesTitle");
+            dialog.DefaultButton = ContentDialogButton.None;
+            dialog.PrimaryButtonText = string.Empty;
+            dialog.CloseButtonText = string.Empty;
+            dialog.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (confirming && _runtime.CanUseProtectedData(version))
+                {
+                    keepEditing.Focus(FocusState.Programmatic);
+                }
+            });
+        };
+
         var result = await ShowContentDialogAsync(dialog, version);
-        if (result != ContentDialogResult.Primary || !_runtime.CanUseProtectedData(version))
+        if (explicitlyDiscarded || result != ContentDialogResult.Primary || !_runtime.CanUseProtectedData(version))
         {
             return;
         }
@@ -5473,7 +5555,7 @@ public sealed class MainWindow : Window
             {
                 if (_runtime.CanUseProtectedData(version))
                 {
-                    await OpenSnippetEditorAsync(existing, folderBox.Text, nameBox.Text, textBox.Text);
+                    await OpenSnippetEditorAsync(existing, folderBox.Text, nameBox.Text, textBox.Text, initial);
                 }
                 return;
             }

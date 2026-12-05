@@ -1065,9 +1065,10 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private (FrameworkElement Host, Button Button) BuildItemCard(QuickMenuItem item, int index)
     {
+        var cardHeight = item.HasIconImage ? 76d : 56d;
         var button = new Button
         {
-            Height = 76,
+            Height = cardHeight,
             CornerRadius = new CornerRadius(7),
             BorderThickness = new Thickness(1),
             BorderBrush = Brush(_palette.ItemBorder),
@@ -1088,7 +1089,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
             return (button, button);
         }
 
-        var host = new Grid { Height = 76 };
+        var host = new Grid { Height = cardHeight };
         host.Children.Add(button);
         var pasteOptionsButton = CreatePasteOptionsButton(item);
         pasteOptionsButton.HorizontalAlignment = HorizontalAlignment.Right;
@@ -1102,17 +1103,20 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private UIElement BuildItemContent(QuickMenuItem item)
     {
+        var hasThumbnail = item.HasIconImage;
+        var iconWidth = hasThumbnail ? 84d : 26d;
         var grid = new Grid { ColumnSpacing = 10 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(iconWidth) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var iconFrame = new Border
         {
-            Width = 84,
-            Height = 60,
+            Width = iconWidth,
+            Height = hasThumbnail ? 60 : 26,
+            VerticalAlignment = VerticalAlignment.Center,
             CornerRadius = new CornerRadius(5),
-            Background = Brush(_palette.ItemIconBackground),
+            Background = hasThumbnail ? Brush(_palette.ItemIconBackground) : null,
             Child = CreateItemIcon(item)
         };
         grid.Children.Add(iconFrame);
@@ -1122,7 +1126,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
             VerticalAlignment = VerticalAlignment.Center,
             Spacing = 4
         };
-        textPanel.Children.Add(Text(TrimText(item.Title, 28), 15, 0.96, Microsoft.UI.Text.FontWeights.SemiBold));
+        textPanel.Children.Add(Text(item.Title, 15, 0.96, Microsoft.UI.Text.FontWeights.SemiBold));
         textPanel.Children.Add(Text(CreateItemSubtitle(item), 12, 0.66));
         Grid.SetColumn(textPanel, 1);
         grid.Children.Add(textPanel);
@@ -1326,7 +1330,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         {
             Glyph = glyph,
             FontFamily = new FontFamily(item.IconFontFamily ?? "Segoe Fluent Icons"),
-            FontSize = 27,
+            FontSize = 17,
             Foreground = Brush(_palette.IconForeground),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
