@@ -196,6 +196,52 @@ public sealed class LargeHistoryMenuTests
     }
 
     [Fact]
+    public void StartupAndInteractiveMenuRead_DoNotRewriteMissingSidecars()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "clipton-large-history-tests", Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(root, "history.dat");
+        var writer = new EncryptedHistoryStore(path);
+        byte[] image = [1, 2, 3, 4];
+        writer.Save([new ClipboardSnapshot("mixed", DateTimeOffset.UtcNow,
+            [ClipboardFormatKind.Text, ClipboardFormatKind.Image], text: "searchable", imagePng: image)]);
+        var cachePath = Path.Combine(root, "history", "menu", "mixed.dat");
+        File.Delete(cachePath);
+
+        var store = new EncryptedHistoryStore(path);
+        store.PrepareMenuCache(default);
+        Assert.False(File.Exists(cachePath));
+
+        var transient = Assert.IsType<ClipboardSnapshot>(store.LoadMenuSnapshot("mixed", persistCacheOnMiss: false));
+        Assert.Equal("searchable", transient.Text);
+        Assert.Null(transient.ImagePng);
+        Assert.False(File.Exists(cachePath));
+        Assert.Equal(image, store.LoadItem("mixed")!.ImagePng);
+
+        var payloadPath = Path.Combine(root, "history", "items", "mixed.dat");
+        using var payloadLock = File.Open(payloadPath, FileMode.Open, FileAccess.Read, FileShare.None);
+        Assert.Equal("searchable", store.LoadMenuSnapshot("mixed", persistCacheOnMiss: false)!.Text);
+    }
+
+    [Fact]
+    public void ColdSearchReadsBatchesInOrderWithoutRestoringSidecars()
+    {
+        var root = Seed(40);
+        var path = Path.Combine(root, "history.dat");
+        Directory.Delete(Path.Combine(root, "history", "menu"), recursive: true);
+        var store = new EncryptedHistoryStore(path);
+        var ids = store.GetOrderedIds();
+
+        Assert.Equal(ids, store.LoadSearchSnapshots(ids, default).Select(item => item.Id));
+        Assert.False(Directory.Exists(Path.Combine(root, "history", "menu")));
+
+        using var cancelled = new CancellationTokenSource();
+        using var remaining = store.LoadSearchSnapshots(ids, cancelled.Token).GetEnumerator();
+        Assert.True(remaining.MoveNext());
+        cancelled.Cancel();
+        Assert.Throws<OperationCanceledException>(() => remaining.MoveNext());
+    }
+
+    [Fact]
     public void SettingsSearch_ImageMetadataMatchesTheImageWithoutItsPayload()
     {
         var item = new ClipboardSnapshot("image", DateTimeOffset.UtcNow, [ClipboardFormatKind.Image]);

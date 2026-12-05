@@ -33,7 +33,6 @@ namespace Clipton.WinUI;
 public sealed class CliptonRuntime : IDisposable
 {
     private const int QuickMenuWarmupIdleDelayMilliseconds = 750;
-    private const int QuickMenuWarmupCacheWaitMilliseconds = 3000;
     private const int QuickMenuWarmupMaxRootItems = 256;
     private const long QuickMenuWarmupTextBudget = 512 * 1024;
     // Only a small prefix of persisted history is loaded at startup. Older items stay on
@@ -105,7 +104,6 @@ public sealed class CliptonRuntime : IDisposable
     private readonly CancellationTokenSource _menuCachePreparation = new();
     private readonly CancellationTokenSource _quickMenuWarmupCancellation = new();
     private CancellationTokenSource? _quickMenuWarmupScheduleCancellation;
-    private Task? _menuCachePreparationTask;
     private int _quickMenuConfigurationVersion;
 
     /// <summary>
@@ -157,7 +155,7 @@ public sealed class CliptonRuntime : IDisposable
         if (Settings.PersistEncryptedHistory && !isSafeMode)
         {
             var token = _menuCachePreparation.Token;
-            _menuCachePreparationTask = Task.Run(() => _historyStore.PrepareMenuCache(token));
+            _ = Task.Run(() => _historyStore.PrepareMenuCache(token));
         }
         _accessibilitySettings = isSafeMode ? null : TryCreateAccessibilitySettings();
         if (_accessibilitySettings is not null)
@@ -1767,16 +1765,8 @@ public sealed class CliptonRuntime : IDisposable
         try
         {
             await Task.Delay(QuickMenuWarmupIdleDelayMilliseconds, cancellationToken).ConfigureAwait(false);
-            if (_menuCachePreparationTask is { } cachePreparation)
-            {
-                var completed = await Task.WhenAny(cachePreparation,
-                    Task.Delay(QuickMenuWarmupCacheWaitMilliseconds, cancellationToken)).ConfigureAwait(false);
-                if (completed != cachePreparation)
-                {
-                    return;
-                }
-            }
-
+            // The selected menu only needs its own first few rows. Don't keep
+            // its first render waiting for unrelated history sidecars to warm.
             cancellationToken.ThrowIfCancellationRequested();
             _dispatcherQueue?.TryEnqueue(DispatcherQueuePriority.Low, () =>
             {
@@ -2567,7 +2557,7 @@ public sealed class CliptonRuntime : IDisposable
         foreach (var id in directHistoryIds)
         {
             var resident = history.Resident.GetValueOrDefault(id);
-            var item = resident ?? _historyStore.LoadMenuSnapshot(id);
+            var item = resident ?? _historyStore.LoadMenuSnapshot(id, persistCacheOnMiss: false);
             if (item is not null)
             {
                 menuItems.Add(CreateHistoryMenuItem(ApplySourceMetadataPolicy(item), includeImageThumbnails,
@@ -2588,7 +2578,7 @@ public sealed class CliptonRuntime : IDisposable
                 "Enter",
                 () => { },
                 LazyChildren: () => pinnedItemIds
-                    .Select(id => history.Resident.GetValueOrDefault(id) ?? _historyStore.LoadMenuSnapshot(id))
+                    .Select(id => history.Resident.GetValueOrDefault(id) ?? _historyStore.LoadMenuSnapshot(id, persistCacheOnMiss: false))
                     .OfType<ClipboardSnapshot>()
                     .Select(item => CreateHistoryMenuItem(ApplySourceMetadataPolicy(item), includeImageThumbnails,
                         payloadOnDisk: !history.Resident.ContainsKey(item.Id)))
@@ -2834,16 +2824,13 @@ public sealed class CliptonRuntime : IDisposable
             // A background write can move the persisted boundary while this query runs.
             // Skip consumed ids instead of applying an old offset to a new manifest.
             excludedIds.UnionWith(loadedPersistedIds);
-            foreach (var id in _historyStore.GetOrderedIds())
+            var ids = _historyStore.GetOrderedIds().Where(excludedIds.Add);
+            foreach (var snapshot in _historyStore.LoadSearchSnapshots(ids, cancellationToken))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (excludedIds.Add(id) && _historyStore.LoadMenuSnapshot(id) is { } snapshot)
+                yield return ApplySourceMetadataPolicy(snapshot, saveSourceMetadata);
+                if (--capacity == 0)
                 {
-                    yield return ApplySourceMetadataPolicy(snapshot, saveSourceMetadata);
-                    if (--capacity == 0)
-                    {
-                        yield break;
-                    }
+                    yield break;
                 }
             }
         }
@@ -2886,7 +2873,7 @@ public sealed class CliptonRuntime : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             var resident = history.Resident.GetValueOrDefault(id);
-            var item = resident ?? _historyStore.LoadMenuSnapshot(id);
+            var item = resident ?? _historyStore.LoadMenuSnapshot(id, persistCacheOnMiss: false);
             if (item is null || !filter.MatchesDate(item.CapturedAt)
                 || !filter.MatchesPinned(IsHistoryPinned(id)) || !filter.MatchesType(item.Formats)) continue;
             item = ApplySourceMetadataPolicy(item);

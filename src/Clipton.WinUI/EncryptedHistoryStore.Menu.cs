@@ -18,6 +18,11 @@ public sealed partial class EncryptedHistoryStore
     {
         try
         {
+            if (!Directory.Exists(MenuDirectory))
+            {
+                return;
+            }
+
             foreach (var id in GetOrderedIds())
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -49,7 +54,8 @@ public sealed partial class EncryptedHistoryStore
                     }
                 }
 
-                LoadMenuSnapshot(id);
+                // New captures create sidecars when saved. Do not turn absent
+                // or damaged derived files into a full rewrite during startup.
             }
         }
         catch (OperationCanceledException) { }
@@ -90,7 +96,7 @@ public sealed partial class EncryptedHistoryStore
 
     // Callers obtain ids from GetOrderedIds once per query/page, rather than
     // revalidating every manifest entry for each of the 1,000 search candidates.
-    internal ClipboardSnapshot? LoadMenuSnapshot(string id)
+    internal ClipboardSnapshot? LoadMenuSnapshot(string id, bool persistCacheOnMiss = true)
     {
         lock (_syncRoot)
         {
@@ -143,13 +149,94 @@ public sealed partial class EncryptedHistoryStore
 
             var original = TryReadProtected<ClipboardSnapshotDto>(path);
             if (original?.Id != id) return null;
-            WriteMenuCache(original, path);
+            WriteMenuCache(original, path, persist: persistCacheOnMiss);
             original.ImagePng = null;
             return original.ToSnapshot();
         }
     }
 
-    private void WriteMenuCache(ClipboardSnapshotDto original, string path)
+    // Cold history search has no derived files to read. Decrypt a small ordered
+    // batch on bounded workers while excluding store writes. Keeping the lock
+    // for only one batch preserves transient-read write protection and lets
+    // captures interleave between batches; no file payload is used for paste.
+    internal IEnumerable<ClipboardSnapshot> LoadSearchSnapshots(
+        IEnumerable<string> ids, CancellationToken cancellationToken)
+    {
+        if (Directory.Exists(MenuDirectory))
+        {
+            foreach (var id in ids)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (LoadMenuSnapshot(id, persistCacheOnMiss: false) is { } item)
+                {
+                    yield return item;
+                }
+            }
+            yield break;
+        }
+
+        foreach (var batch in ids.Chunk(16))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var results = new ClipboardSnapshot?[batch.Length];
+            lock (_syncRoot)
+            {
+                var paths = new string?[batch.Length];
+                var pending = new ClipboardSnapshotDto?[batch.Length];
+                for (var index = 0; index < batch.Length; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var id = batch[index];
+                    var path = ItemPath(id);
+                    if (_menuCache.ContainsKey(id) || !File.Exists(path))
+                    {
+                        results[index] = LoadMenuSnapshot(id, persistCacheOnMiss: false);
+                    }
+                    else
+                    {
+                        paths[index] = path;
+                    }
+                }
+
+                if (paths.Any(path => path is not null))
+                {
+                    Parallel.For(0, batch.Length, new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = 4,
+                        CancellationToken = cancellationToken
+                    }, index =>
+                    {
+                        if (paths[index] is { } path)
+                        {
+                            pending[index] = TryReadProtected<ClipboardSnapshotDto>(path);
+                        }
+                    });
+
+                    for (var index = 0; index < batch.Length; index++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (pending[index] is { } dto && dto.Id == batch[index])
+                        {
+                            dto.ImagePng = null;
+                            WriteMenuCache(dto, paths[index]!, persist: false);
+                            results[index] = dto.ToSnapshot();
+                        }
+                    }
+                }
+            }
+
+            foreach (var item in results)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (item is not null)
+                {
+                    yield return item;
+                }
+            }
+        }
+    }
+
+    private void WriteMenuCache(ClipboardSnapshotDto original, string path, bool persist = true)
     {
         try
         {
@@ -167,7 +254,10 @@ public sealed partial class EncryptedHistoryStore
             }
             var file = new FileInfo(path);
             var entry = new MenuCacheEntry(file.Length, file.LastWriteTimeUtc.Ticks, output.ToArray());
-            WriteProtected(Path.Combine(MenuDirectory, Path.GetFileName(path)), entry);
+            if (persist)
+            {
+                WriteProtected(Path.Combine(MenuDirectory, Path.GetFileName(path)), entry);
+            }
             RememberMenuEntry(original.Id, entry);
         }
         catch (Exception exception) when (IsTransientReadException(exception) || IsPermanentReadException(exception))
