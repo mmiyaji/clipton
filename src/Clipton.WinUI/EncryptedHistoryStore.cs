@@ -263,10 +263,10 @@ public sealed partial class EncryptedHistoryStore
         }
     }
 
-    /// <summary>
-    /// Deletes every persisted history representation owned by this store.
-    /// </summary>
-    public void Delete()
+    private string MigrationBackupPath => $"{_legacyPath}.legacy.bak";
+
+    /// <summary>Deletes persisted history. A full protected-data reset also purges the migration backup.</summary>
+    public void Delete(bool includeMigrationBackup = false)
     {
         lock (_syncRoot)
         {
@@ -282,6 +282,13 @@ public sealed partial class EncryptedHistoryStore
             {
                 Directory.Delete(_directory, recursive: true);
             }
+
+            if (includeMigrationBackup)
+            {
+                File.Delete(MigrationBackupPath);
+            }
+
+            _suppressWritesAfterTransientReadFailure = false;
         }
     }
 
@@ -851,7 +858,7 @@ public sealed partial class EncryptedHistoryStore
         {
             if (File.Exists(_legacyPath))
             {
-                File.Move(_legacyPath, $"{_legacyPath}.legacy.bak", overwrite: true);
+                File.Move(_legacyPath, MigrationBackupPath, overwrite: true);
             }
         }
         catch (IOException)

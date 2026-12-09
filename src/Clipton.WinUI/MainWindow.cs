@@ -3703,8 +3703,21 @@ public sealed class MainWindow : Window
             return;
         }
 
-        _runtime.ResetHistoryAccessLockAndClearProtectedData();
-        ResetHistoryAccessLockControls();
+        try
+        {
+            _runtime.ResetHistoryAccessLockAndClearProtectedData();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            await ShowMessageDialogAsync(
+                _runtime.Translate("ConfirmResetHistoryAccessLockTitle"),
+                string.Format(_runtime.Translate("ImportExportFailed"), ex.Message),
+                _runtime.Translate("Close"));
+        }
+        finally
+        {
+            ResetHistoryAccessLockControls();
+        }
     }
 
     private void ChangeHistoryAccessLockTimeout()

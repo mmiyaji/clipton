@@ -698,17 +698,41 @@ public sealed class CliptonRuntime : IDisposable
 
     public void ResetHistoryAccessLockAndClearProtectedData()
     {
+        // Keep the PIN in force until all protected stores, including legacy files,
+        // have been cleared. A blocked file must leave the user able to retry.
+        LockHistoryAccess();
+        lock (_historyPersistChainGate)
+        {
+            Interlocked.Increment(ref _historySaveVersion);
+            CancelPendingHistorySaveDebounce();
+            _historyPersistChain.GetAwaiter().GetResult();
+            Interlocked.Increment(ref _historyImportGeneration);
+            _historyStore.Delete(includeMigrationBackup: true);
+            ClearResidentHistory();
+        }
+
+        ClearHistoryImageFiles(requireSuccess: true);
+        File.Delete(_legacySnippetPath);
+        ClearSnippets();
+
+        var previous = (Settings.HistoryAccessLockEnabled, Settings.HistoryAccessLockPinSalt,
+            Settings.HistoryAccessLockPinHash, Settings.HistoryAccessLockTimeoutMinutes);
         Settings.HistoryAccessLockEnabled = false;
         Settings.HistoryAccessLockPinSalt = string.Empty;
         Settings.HistoryAccessLockPinHash = string.Empty;
         Settings.HistoryAccessLockTimeoutMinutes = HistoryAccessLockCredential.DefaultTimeoutMinutes;
-        _historyAccessUnlockedUntilUtc = null;
+        try
+        {
+            SaveSettings();
+        }
+        catch
+        {
+            (Settings.HistoryAccessLockEnabled, Settings.HistoryAccessLockPinSalt,
+                Settings.HistoryAccessLockPinHash, Settings.HistoryAccessLockTimeoutMinutes) = previous;
+            throw;
+        }
+
         ClearHistoryAccessUnlockFailures();
-        StopHistoryAccessLockTimer();
-        DismissProtectedWindows();
-        InvalidateCachedQuickMenus();
-        ClearHistory();
-        ClearSnippets();
     }
 
     public void RefreshHistoryAccessUnlockWindow()
@@ -1592,16 +1616,21 @@ public sealed class CliptonRuntime : IDisposable
 
     public void ClearHistory()
     {
+        ClearResidentHistory();
+        SaveSettings();
+        SaveHistory();
+        ClearHistoryImageFiles();
+        _mainWindow?.RefreshItems();
+    }
+
+    private void ClearResidentHistory()
+    {
         History.Clear();
         _deletedHistoryIds.Clear();
         _persistedHistoryCount = 0;
         _loadedPersistedHistoryCount = 0;
         _loadedPersistedHistoryIds.Clear();
         Settings.PinnedHistoryIds = [];
-        SaveSettings();
-        SaveHistory();
-        ClearHistoryImageFiles();
-        _mainWindow?.RefreshItems();
     }
 
     public void ClearSnippets()
@@ -4137,7 +4166,7 @@ public sealed class CliptonRuntime : IDisposable
         }
     }
 
-    private void ClearHistoryImageFiles()
+    private void ClearHistoryImageFiles(bool requireSuccess = false)
     {
         lock (_historyImageCacheGate)
         {
@@ -4153,7 +4182,14 @@ public sealed class CliptonRuntime : IDisposable
 
         foreach (var file in Directory.EnumerateFiles(_thumbnailPath, "*.*"))
         {
-            TryDeleteFile(file);
+            if (requireSuccess)
+            {
+                File.Delete(file);
+            }
+            else
+            {
+                TryDeleteFile(file);
+            }
         }
 
     }
