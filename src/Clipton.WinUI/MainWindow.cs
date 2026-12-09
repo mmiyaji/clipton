@@ -3926,6 +3926,14 @@ public sealed class MainWindow : Window
             UpdateSelectedSnippetText();
             RefreshItems();
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            await ShowMessageDialogAsync(
+                _runtime.Translate("Delete"),
+                string.Format(_runtime.Translate("ImportExportFailed"), ex.Message),
+                _runtime.Translate("Close"),
+                version);
+        }
         finally
         {
             _snippetDeleteInProgress = false;
@@ -4532,50 +4540,37 @@ public sealed class MainWindow : Window
             return;
         }
 
-        SnippetImportPreview preview;
         try
         {
-            preview = encrypted
-                ? _runtime.PreviewImportSnippetsEncrypted(path, password!)
-                : _runtime.PreviewImportSnippets(path);
+            var count = await _runtime.ImportSnippetsWithConfirmationAsync(path, password, preview =>
+                ConfirmDialogAsync(
+                    _runtime.Translate("ConfirmImportSnippetsTitle"),
+                    string.Format(
+                        _runtime.Translate("ConfirmImportSnippetsPreviewMessage"),
+                        preview.SourceItems, preview.ValidItems, preview.ReplacementItems),
+                    _runtime.Translate("ImportSnippets"),
+                    _runtime.Translate("Cancel"),
+                    protectedVersion: version));
+            if (!count.HasValue) return;
+
+            _selectedSnippet = null;
+            UpdateSelectedSnippetText();
+            RefreshItems();
+            await ShowMessageDialogAsync(
+                _runtime.Translate("ImportSnippets"),
+                string.Format(_runtime.Translate("ImportComplete"), count.Value),
+                _runtime.Translate("Close"),
+                version);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException or FormatException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException
+            or InvalidOperationException or ArgumentException or FormatException or System.Security.Cryptography.CryptographicException)
         {
             await ShowMessageDialogAsync(
                 _runtime.Translate("ImportSnippets"),
                 string.Format(_runtime.Translate("ImportExportFailed"), ex.Message),
                 _runtime.Translate("Close"),
                 version);
-            return;
         }
-
-        if (!await ConfirmDialogAsync(
-                _runtime.Translate("ConfirmImportSnippetsTitle"),
-                string.Format(
-                    _runtime.Translate("ConfirmImportSnippetsPreviewMessage"),
-                    preview.SourceItems,
-                    preview.ValidItems,
-                    preview.ReplacementItems),
-                _runtime.Translate("ImportSnippets"),
-                _runtime.Translate("Cancel"),
-                protectedVersion: version))
-        {
-            return;
-        }
-
-        await RunImportExportActionAsync(
-            version,
-            "ImportSnippets",
-            () =>
-            {
-                var count = encrypted
-                    ? _runtime.ImportSnippetsEncrypted(path, password!)
-                    : _runtime.ImportSnippets(path);
-                _selectedSnippet = null;
-                UpdateSelectedSnippetText();
-                RefreshItems();
-                return string.Format(_runtime.Translate("ImportComplete"), count);
-            });
     }
 
     private async Task<string?> SelectExportPathAsync(string fileName)

@@ -345,6 +345,86 @@ public sealed class RuntimeSafetyRegressionTests
         return new ClipboardSnapshot(id, DateTimeOffset.UtcNow, [ClipboardFormatKind.Text], text: text);
     }
 
+    [Theory]
+    [InlineData("import")]
+    [InlineData("remove")]
+    [InlineData("clear")]
+    public void FailedSnippetWriteDoesNotChangePublishedCatalog(string operation)
+    {
+        var root = CreateTestRoot();
+        using var runtime = new CliptonRuntime(root, isSafeMode: true);
+        runtime.UpsertSnippet("work", "existing", "original");
+        var path = Path.Combine(root, "backup.json");
+        File.WriteAllText(path, """{"Items":[{"Name":"added","Text":"new content"}]}""");
+        var savedPath = Path.Combine(root, "snippets.dat");
+        var savedBytes = File.ReadAllBytes(savedPath);
+        var catalog = runtime.Snippets;
+        using (File.Open(savedPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var error = Record.Exception(() =>
+            {
+                switch (operation)
+                {
+                    case "import": runtime.ImportSnippets(path); break;
+                    case "remove": runtime.RemoveSnippet("work", "existing"); break;
+                    case "clear": runtime.ClearSnippets(); break;
+                }
+            });
+            Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+        }
+        Assert.Same(catalog, runtime.Snippets);
+        Assert.Equal("original", runtime.Snippets.Find("work", "existing")?.Text);
+        Assert.Null(runtime.Snippets.Find("", "added"));
+        Assert.Equal(savedBytes, File.ReadAllBytes(savedPath));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConfirmedSnippetImportUsesPreviewedFileAndRechecksChangedCatalog(bool encrypted)
+    {
+        var root = CreateTestRoot();
+        Directory.CreateDirectory(root);
+        using var runtime = new CliptonRuntime(root, isSafeMode: true);
+        var path = Path.Combine(root, encrypted ? "backup.clipton" : "backup.json");
+        var dto = new { Items = new[] { new Snippet("example", "previewed content", "work") } };
+        var password = encrypted ? "test-password" : null;
+        if (encrypted) EncryptedExportFile.Write(path, "snippets", dto, password!, new JsonSerializerOptions());
+        else File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(dto));
+        var confirmations = new List<int>();
+        var count = await runtime.ImportSnippetsWithConfirmationAsync(path, password, preview =>
+        {
+            confirmations.Add(preview.ReplacementItems);
+            if (confirmations.Count == 1)
+            {
+                // A different file must not replace the already previewed backup.
+                File.WriteAllText(path, "{}");
+                runtime.UpsertSnippet("work", "example", "new local item");
+            }
+            return Task.FromResult(true);
+        });
+        Assert.Equal(1, count);
+        Assert.Equal([0, 1], confirmations);
+        Assert.Equal("previewed content", runtime.Snippets.Find("work", "example")?.Text);
+    }
+
+    [Fact]
+    public async Task SnippetPreviewCountsCanonicalReplacementsAndCancelLeavesCatalogUnchanged()
+    {
+        var root = CreateTestRoot();
+        using var runtime = new CliptonRuntime(root, isSafeMode: true);
+        runtime.UpsertSnippet("a/b", "name", "original");
+        var path = Path.Combine(root, "backup.json");
+        File.WriteAllText(path, """{"Items":[null,{"Name":"ignore"},{"Name":"name","Text":"one","Folder":"a/b"},{"Name":"NAME","Text":"two","Folder":"a//b"}]}""");
+        var result = await runtime.ImportSnippetsWithConfirmationAsync(path, null, preview =>
+        {
+            Assert.Equal(new SnippetImportPreview(4, 2, 1), preview);
+            return Task.FromResult(false);
+        });
+        Assert.Null(result);
+        Assert.Equal("original", runtime.Snippets.Find("a/b", "name")?.Text);
+    }
+
     private static string CreateTestRoot()
     {
         return Path.Combine(Path.GetTempPath(), "clipton-winui-runtime-safety-tests", Guid.NewGuid().ToString("N"));

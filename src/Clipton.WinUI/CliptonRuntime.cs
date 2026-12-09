@@ -1193,12 +1193,7 @@ public sealed class CliptonRuntime : IDisposable
     {
         ThrowIfHistoryAccessLocked();
 
-        var updated = new SnippetCatalog();
-        foreach (var item in Snippets.Snippets)
-        {
-            updated.Upsert(item);
-        }
-
+        var updated = CopySnippets();
         var originalEntry = original is null ? null : updated.Find(original.Folder, original.Name);
         if (originalEntry is not null && !ReferenceEquals(originalEntry, updated.Find(snippet.Folder, snippet.Name)))
         {
@@ -1206,6 +1201,21 @@ public sealed class CliptonRuntime : IDisposable
         }
 
         updated.Upsert(snippet);
+        CommitSnippets(updated);
+    }
+
+    private SnippetCatalog CopySnippets()
+    {
+        var copy = new SnippetCatalog();
+        foreach (var item in Snippets.Snippets)
+        {
+            copy.Upsert(item);
+        }
+        return copy;
+    }
+
+    private void CommitSnippets(SnippetCatalog updated)
+    {
         SaveSnippets(_snippetPath, updated);
         Snippets = updated;
     }
@@ -1214,9 +1224,10 @@ public sealed class CliptonRuntime : IDisposable
     {
         ThrowIfHistoryAccessLocked();
 
-        if (Snippets.Remove(folder, name))
+        var updated = CopySnippets();
+        if (updated.Remove(folder, name))
         {
-            SaveSnippets(_snippetPath, Snippets);
+            CommitSnippets(updated);
             _mainWindow?.RefreshItems();
         }
     }
@@ -1508,22 +1519,45 @@ public sealed class CliptonRuntime : IDisposable
         return ImportSnippets(ReadEncryptedExportFile<SnippetExportDto>(path, SnippetExportKind, passphrase));
     }
 
+    internal async Task<int?> ImportSnippetsWithConfirmationAsync(
+        string path, string? passphrase, Func<SnippetImportPreview, Task<bool>> confirm)
+    {
+        ThrowIfHistoryAccessLocked();
+        var version = ProtectedAccessVersion;
+        var dto = passphrase is null
+            ? ReadExportFile<SnippetExportDto>(path)
+            : ReadEncryptedExportFile<SnippetExportDto>(path, SnippetExportKind, passphrase);
+        while (CanUseProtectedData(version))
+        {
+            // Keep the confirmed backup fixed, even if its file changes during the dialog.
+            var catalog = Snippets;
+            if (!await confirm(PreviewImportSnippets(dto)) || !CanUseProtectedData(version)) return null;
+            if (ReferenceEquals(catalog, Snippets)) return ImportSnippets(dto);
+        }
+        return null;
+    }
+
+    private static bool IsImportableSnippet(Snippet? snippet) =>
+        snippet is not null && !string.IsNullOrWhiteSpace(snippet.Name) && snippet.Text is not null;
+
     private int ImportSnippets(SnippetExportDto dto)
     {
         var items = dto.Items ?? throw new InvalidOperationException("The selected file does not contain snippet items.");
+        var updated = CopySnippets();
         var imported = 0;
         foreach (var snippet in items)
         {
-            if (string.IsNullOrWhiteSpace(snippet.Name))
+            if (!IsImportableSnippet(snippet))
             {
                 continue;
             }
 
-            Snippets.Upsert(snippet);
+            updated.Upsert(snippet);
             imported++;
         }
 
-        SaveSnippets(_snippetPath, Snippets);
+        if (imported == 0) return 0;
+        CommitSnippets(updated);
         _mainWindow?.RefreshItems();
         return imported;
     }
@@ -1546,12 +1580,12 @@ public sealed class CliptonRuntime : IDisposable
     {
         var items = dto.Items ?? throw new InvalidOperationException("The selected file does not contain snippet items.");
         var validItems = items
-            .Where(snippet => !string.IsNullOrWhiteSpace(snippet.Name))
+            .Where(IsImportableSnippet)
             .ToArray();
         var replacementKeys = validItems
-            .Where(snippet => Snippets.Find(snippet.Folder, snippet.Name) is not null)
-            .Select(snippet => $"{snippet.Folder.Trim()}\u001F{snippet.Name.Trim()}")
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(snippet => Snippets.Find(snippet.Folder, snippet.Name))
+            .Where(existing => existing is not null)
+            .Distinct()
             .Count();
         return new SnippetImportPreview(items.Length, validItems.Length, replacementKeys);
     }
@@ -1572,8 +1606,7 @@ public sealed class CliptonRuntime : IDisposable
 
     public void ClearSnippets()
     {
-        Snippets.Clear();
-        SaveSnippets(_snippetPath, Snippets);
+        CommitSnippets(new SnippetCatalog());
         _mainWindow?.RefreshItems();
     }
 
