@@ -16,3 +16,10 @@ This is a release candidate check, not authorization to upload or publish.
 4. Verify cross-app original-format paste and newest-query-wins during fast search on synthetic data. Keep screenshot evidence free of real clipboard contents.
 5. Keep signed upgrade and WACK checks open separately until run. Unit DPAPI tests and an unsigned package pass do not substitute for either gate.
 
+
+## Rich quick menu: image selection and paste
+
+- Use an isolated Windows profile or test VM, two empty local receivers, and a synthetic image. From the first receiver, open the rich quick menu, select the image, and immediately press Enter; repeat after the preview is displayed. Include rapid repeated Enter, and force preview decoding to complete during the hide-to-paste interval in a diagnostic build. After the handoff, neither window may reactivate and the original receiver must receive the image exactly once. The second receiver must receive no Paste.
+- Verify that reopening from a different receiver does not run an old deferred action against the new target. If the original target cannot be restored or no longer owns foreground immediately before key injection, no Paste should be sent to another window.
+- On a 1080 px portrait display at 125% and 150% scaling, test the center and both horizontal edges. Check the actual work area, preview/menu clipping and overlap, keyboard focus, and restore behavior after dismissing the preview.
+- Lifecycle unit tests do not verify Windows activation, physical monitor positioning, or the real Paste recipient. Do not run this check over a live clipboard or the installed Store profile.
