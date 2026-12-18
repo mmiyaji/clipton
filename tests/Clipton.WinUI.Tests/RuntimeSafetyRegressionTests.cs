@@ -6,6 +6,31 @@ namespace Clipton.WinUI.Tests;
 
 public sealed class RuntimeSafetyRegressionTests
 {
+    [Fact]
+    public async Task CopySnippet_PublishesOnlyTheSelectedTextAndChecksLock()
+    {
+        using var runtime = new CliptonRuntime(CreateTestRoot(), isSafeMode: true);
+        runtime.UpsertSnippet("group", "selected", "First{{br}}Second");
+        runtime.UpsertSnippet("", "selected", "wrong folder");
+        var writes = new List<string>();
+        bool Publish(string text)
+        {
+            writes.Add(text);
+            return true;
+        }
+
+        Assert.True(await runtime.CopySnippetAsync("group", "selected", Publish));
+        Assert.Equal(["First", "Second"],
+            Assert.Single(writes).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'));
+        Assert.False(await runtime.CopySnippetAsync("group", "missing", Publish));
+        Assert.False(await runtime.CopySnippetAsync("group", "selected", _ => false));
+
+        runtime.ConfigureHistoryAccessLock("2468", timeoutMinutes: 15);
+        runtime.LockHistoryAccess();
+        Assert.False(await runtime.CopySnippetAsync("group", "selected", Publish));
+        Assert.Single(writes);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

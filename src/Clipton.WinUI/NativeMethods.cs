@@ -69,6 +69,8 @@ internal static class NativeMethods
     internal const uint NifMessage = 0x00000001;
     internal const uint NifIcon = 0x00000002;
     internal const uint NifTip = 0x00000004;
+    internal const uint NifInfo = 0x00000010;
+    internal const uint NiifInfo = 0x00000001;
     internal const uint NimAdd = 0x00000000;
     internal const uint NimModify = 0x00000001;
     internal const uint NimDelete = 0x00000002;

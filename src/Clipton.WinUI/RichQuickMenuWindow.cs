@@ -106,6 +106,8 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
     private ScrollViewer? _scrollViewer;
     private Button? _backButton;
     private Button? _searchButton;
+    private readonly TextBlock _shortcutHint = new();
+    private readonly string _shortcutHintFormat;
     private int _selectedIndex;
     private int _lastStyledSelectedIndex = -1;
     private HeaderFilter _activeFilter = HeaderFilter.All;
@@ -172,12 +174,14 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         CultureInfo culture,
         bool showCapturedAt,
         bool startInSearchMode = false,
-        Func<string, CancellationToken, IReadOnlyList<QuickMenuItem>>? searchProvider = null)
+        Func<string, CancellationToken, IReadOnlyList<QuickMenuItem>>? searchProvider = null,
+        string shortcutHintFormat = "Search {0} · Paste Enter")
     {
         _title = title;
         _items = items;
         _rootItemsForSearch = items;
         _searchPlaceholder = searchPlaceholder;
+        _shortcutHintFormat = shortcutHintFormat;
         _startInSearchMode = startInSearchMode;
         _searchProvider = searchProvider;
         _palette = RichQuickMenuPalette.ForTheme(theme);
@@ -316,7 +320,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     public void UpdateDisplayOptions(bool showCapturedAt, bool showShortcutHints)
     {
-        _ = showShortcutHints;
+        _shortcutHint.Visibility = showShortcutHints ? Visibility.Visible : Visibility.Collapsed;
         if (_showCapturedAt == showCapturedAt)
         {
             return;
@@ -637,8 +641,14 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
             Dismiss();
             _openHistory();
         };
-        Grid.SetRow(allHistoryButton, 3);
-        panel.Children.Add(allHistoryButton);
+        _shortcutHint.Text = string.Format(_shortcutHintFormat, _shortcuts.Search);
+        _shortcutHint.FontSize = 12;
+        _shortcutHint.Foreground = Brush(_palette.AllHistoryForeground);
+        _shortcutHint.TextWrapping = TextWrapping.Wrap;
+        _shortcutHint.Margin = new Thickness(4, 4, 4, 0);
+        var footer = new StackPanel { Children = { _shortcutHint, allHistoryButton } };
+        Grid.SetRow(footer, 3);
+        panel.Children.Add(footer);
 
         return panel;
     }

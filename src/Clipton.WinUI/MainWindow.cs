@@ -214,7 +214,9 @@ public sealed class MainWindow : Window
     private readonly Button _exportSnippetsButton = new();
     private readonly Button _importSnippetsButton = new();
     private readonly Button _saveSnippetButton = new();
-    private readonly Button _pasteSnippetButton = new();
+    private readonly Button _copySnippetButton = new();
+    private readonly TextBlock _snippetCopyStatus = Description();
+    private string? _snippetCopyStatusKey;
     private readonly Button _deleteSnippetButton = new();
     private readonly Button _termsButton = new();
     private readonly Button _privacyButton = new();
@@ -765,7 +767,8 @@ public sealed class MainWindow : Window
         SetCommandButton(_exportSnippetsButton, "\uEDE1", t("Export"));
         SetCommandButton(_importSnippetsButton, "\uE896", t("Import"));
         SetCommandButton(_saveSnippetButton, "\uE70F", t("EditSnippet"));
-        SetCommandButton(_pasteSnippetButton, "\uE77F", t("Paste"));
+        SetCommandButton(_copySnippetButton, "\uE8C8", t("Copy"));
+        RefreshSnippetCopyStatus();
         SetCommandButton(_deleteSnippetButton, "\uE74D", t("Delete"));
         ApplyCritical(_deleteSnippetButton);
         _snippetSearchBox.PlaceholderText = t("SnippetSearchPlaceholder");
@@ -833,7 +836,7 @@ public sealed class MainWindow : Window
         SetComboBoxText(_historyAccessLockTimeoutBox, "30", string.Format(t("Minutes"), 30));
         SetComboBoxText(_historyAccessLockTimeoutBox, "60", string.Format(t("Minutes"), 60));
         SetCommandButton(_historyAccessLockPinButton, "\uE72E", _runtime.IsHistoryAccessLockConfigured ? t("ChangePin") : t("SetPin"));
-        SetCommandButton(_historyAccessLockResetButton, "\uE777", t("ResetPin"));
+        SetCommandButton(_historyAccessLockResetButton, "\uE777", t("ResetPinAndClearHistory"));
         ApplyCritical(_historyAccessLockResetButton);
         SetCommandButton(_historyAccessLockNowButton, "\uE785", t("LockNow"));
         SetCommandButton(_saveExcludedCaptureAppsButton, "\uE74E", t("Save"));
@@ -960,7 +963,7 @@ public sealed class MainWindow : Window
         SetAutomationId(_snippetPreviewBox, "SnippetPreviewTextBox");
         SetAutomationId(_newSnippetButton, "NewSnippetButton");
         SetAutomationId(_saveSnippetButton, "EditSnippetButton");
-        SetAutomationId(_pasteSnippetButton, "PasteSnippetButton");
+        SetAutomationId(_copySnippetButton, "CopySnippetButton");
         SetAutomationId(_deleteSnippetButton, "DeleteSnippetButton");
         SetAutomationId(_exportSnippetsButton, "ExportSnippetsButton");
         SetAutomationId(_importSnippetsButton, "ImportSnippetsButton");
@@ -1188,6 +1191,8 @@ public sealed class MainWindow : Window
         _advancedPage.Children.Add(PageHeader(_advancedHeaderText, _advancedDescriptionText));
         _advancedPage.Children.Add(SectionHeader("QuickMenuPasteOptionsSection"));
         _advancedPage.Children.Add(BuildQuickMenuPasteOptionsPanel());
+        _advancedPage.Children.Add(SectionHeader("DiagnosticLogging"));
+        _advancedPage.Children.Add(BuildDiagnosticLoggingCard());
     }
 
     private UIElement BuildQuickMenuPasteOptionsPanel()
@@ -1484,7 +1489,7 @@ public sealed class MainWindow : Window
     private void BuildHistorySettingsPage()
     {
         _historySettingsPage.Children.Add(PageHeader(_historySettingsHeaderText, _historySettingsDescriptionText));
-        _historySettingsPage.Children.Add(SectionHeader("CapturePrivacySection"));
+        _historySettingsPage.Children.Add(SectionHeader("HistoryRecordingSection"));
         foreach (var toggle in new[] { _pauseCaptureToggle, _persistHistoryToggle, _saveSourceMetadataToggle, _maskSensitiveContentToggle })
         {
             toggle.Toggled += async (_, _) => await SaveHistoryOptionsAsync();
@@ -1492,25 +1497,6 @@ public sealed class MainWindow : Window
 
         _historySettingsPage.Children.Add(SettingCard("\uE769", "PauseCapture", "PauseCaptureDescription", _pauseCaptureToggle));
         _historySettingsPage.Children.Add(BuildExcludedCaptureApplicationsCard());
-        _diagnosticLoggingToggle.Toggled += (_, _) => SaveDiagnosticLogging();
-        var diagnosticControls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
-        _openLogsButton.Click += (_, _) => _runtime.OpenDiagnosticLogDirectory();
-        _clearLogsButton.Click += async (_, _) => await ConfirmAndClearLogsAsync();
-        diagnosticControls.Children.Add(_openLogsButton);
-        diagnosticControls.Children.Add(_clearLogsButton);
-        diagnosticControls.Children.Add(ToggleActionHost(_diagnosticLoggingToggle, "DiagnosticLogging", "DiagnosticLoggingDescription"));
-        _historySettingsPage.Children.Add(SettingCard("\uE946", "DiagnosticLogging", "DiagnosticLoggingDescription", diagnosticControls));
-        _historySettingsPage.Children.Add(SettingCard("\uE72E", "PersistHistory", "PersistHistoryDescription", _persistHistoryToggle));
-        _historySettingsPage.Children.Add(SettingCard("\uE8FD", "SaveHistorySourceMetadata", "SaveHistorySourceMetadataDescription", _saveSourceMetadataToggle));
-        _historySettingsPage.Children.Add(BuildHistoryAccessLockCard());
-        _maxHistoryItemsBox.Width = 180;
-        foreach (var count in new[] { 50, 100, 200, 500, 1000 })
-        {
-            _maxHistoryItemsBox.Items.Add(new ComboBoxItem { Tag = count.ToString(), Content = count.ToString() });
-        }
-
-        _maxHistoryItemsBox.SelectionChanged += async (_, _) => await ChangeMaxHistoryItemsAsync();
-        _historySettingsPage.Children.Add(SettingCard("\uE81C", "MaxHistoryItems", "MaxHistoryItemsDescription", _maxHistoryItemsBox));
         _clipboardCaptureDelayBox.Width = 180;
         foreach (var delay in new[] { 0, 50, 100, 150, 250, 500, 1000 })
         {
@@ -1519,12 +1505,37 @@ public sealed class MainWindow : Window
 
         _clipboardCaptureDelayBox.SelectionChanged += (_, _) => ChangeClipboardCaptureDelay();
         _historySettingsPage.Children.Add(SettingCard("\uE916", "ClipboardCaptureDelay", "ClipboardCaptureDelayDescription", _clipboardCaptureDelayBox));
+        _historySettingsPage.Children.Add(SectionHeader("HistoryStorageSection"));
+        _historySettingsPage.Children.Add(SettingCard("\uE72E", "PersistHistory", "PersistHistoryDescription", _persistHistoryToggle));
+        _historySettingsPage.Children.Add(SettingCard("\uE8FD", "SaveHistorySourceMetadata", "SaveHistorySourceMetadataDescription", _saveSourceMetadataToggle));
+        _maxHistoryItemsBox.Width = 180;
+        foreach (var count in new[] { 50, 100, 200, 500, 1000 })
+        {
+            _maxHistoryItemsBox.Items.Add(new ComboBoxItem { Tag = count.ToString(), Content = count.ToString() });
+        }
+
+        _maxHistoryItemsBox.SelectionChanged += async (_, _) => await ChangeMaxHistoryItemsAsync();
+        _historySettingsPage.Children.Add(SettingCard("\uE81C", "MaxHistoryItems", "MaxHistoryItemsDescription", _maxHistoryItemsBox));
+        _historySettingsPage.Children.Add(SectionHeader("HistoryDisplayLockSection"));
+        _historySettingsPage.Children.Add(BuildHistoryAccessLockCard());
         var maskControls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
         maskControls.Children.Add(_maskDefinitionsButton);
         maskControls.Children.Add(ToggleActionHost(_maskSensitiveContentToggle, "MaskSensitiveContent", "MaskSensitiveContentDescription"));
         _maskDefinitionsButton.Click += (_, _) => ToggleMaskDefinitionsPanel();
         _historySettingsPage.Children.Add(SettingCard("\uE8D7", "MaskSensitiveContent", "MaskSensitiveContentDescription", maskControls));
         _historySettingsPage.Children.Add(BuildMaskDefinitionsPanel());
+    }
+
+    private UIElement BuildDiagnosticLoggingCard()
+    {
+        _diagnosticLoggingToggle.Toggled += (_, _) => SaveDiagnosticLogging();
+        var diagnosticControls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
+        _openLogsButton.Click += (_, _) => _runtime.OpenDiagnosticLogDirectory();
+        _clearLogsButton.Click += async (_, _) => await ConfirmAndClearLogsAsync();
+        diagnosticControls.Children.Add(_openLogsButton);
+        diagnosticControls.Children.Add(_clearLogsButton);
+        diagnosticControls.Children.Add(ToggleActionHost(_diagnosticLoggingToggle, "DiagnosticLogging", "DiagnosticLoggingDescription"));
+        return SettingCard("\uE946", "DiagnosticLogging", "DiagnosticLoggingDescription", diagnosticControls);
     }
 
     private UIElement BuildExcludedCaptureApplicationsCard()
@@ -1605,7 +1616,6 @@ public sealed class MainWindow : Window
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
         buttons.Children.Add(_historyAccessLockPinButton);
-        buttons.Children.Add(_historyAccessLockResetButton);
         buttons.Children.Add(_historyAccessLockNowButton);
         buttons.Children.Add(ToggleActionHost(_historyAccessLockToggle, "HistoryAccessLock", "HistoryAccessLockDescription"));
 
@@ -1620,6 +1630,8 @@ public sealed class MainWindow : Window
         controls.Children.Add(_historyAccessLockStatusText);
         controls.Children.Add(_historyAccessLockTimeoutBox);
         controls.Children.Add(buttons);
+        _historyAccessLockResetButton.HorizontalAlignment = HorizontalAlignment.Right;
+        controls.Children.Add(_historyAccessLockResetButton);
         return SettingCard("\uE72E", "HistoryAccessLock", "HistoryAccessLockDescription", controls);
     }
 
@@ -2642,6 +2654,12 @@ public sealed class MainWindow : Window
     private void BuildSnippetPage()
     {
         _snippetPage.Children.Add(_snippetHeaderText);
+        _newSnippetButton.HorizontalAlignment = HorizontalAlignment.Left;
+        if (Application.Current.Resources["AccentButtonStyle"] is Style accentButtonStyle)
+        {
+            _newSnippetButton.Style = accentButtonStyle;
+        }
+        _snippetPage.Children.Add(_newSnippetButton);
         _snippetLayoutGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
         _snippetLayoutGrid.ColumnDefinitions.Add(new ColumnDefinition());
         _snippetTree.SelectionMode = TreeViewSelectionMode.Single;
@@ -2718,21 +2736,33 @@ public sealed class MainWindow : Window
             var snippet = _runtime.Snippets.Find(_selectedSnippet.Folder, _selectedSnippet.Name);
             await OpenSnippetEditorAsync(_selectedSnippet, snippet?.Folder ?? _selectedSnippet.Folder, snippet?.Name ?? _selectedSnippet.Name, snippet?.Text ?? string.Empty);
         };
-        _pasteSnippetButton.Click += (_, _) =>
+        _copySnippetButton.Click += async (_, _) =>
         {
-            if (_selectedSnippet is not null)
+            if (_selectedSnippet is not { } selected)
             {
-                _runtime.PasteSnippet(_selectedSnippet.Folder, _selectedSnippet.Name);
+                return;
+            }
+
+            _copySnippetButton.IsEnabled = false;
+            var copied = await _runtime.CopySnippetAsync(selected.Folder, selected.Name);
+            UpdateSelectedSnippetText();
+            if (_selectedSnippet == selected && !_runtime.RequiresHistoryAccessUnlock)
+            {
+                _snippetCopyStatusKey = copied ? "SnippetCopied" : "SnippetCopyFailed";
+                RefreshSnippetCopyStatus();
             }
         };
         _deleteSnippetButton.Click += async (_, _) => await ConfirmAndDeleteSelectedSnippetAsync();
         _exportSnippetsButton.Click += async (_, _) => await ExportSnippetsAsync();
         _importSnippetsButton.Click += async (_, _) => await ImportSnippetsAsync();
-        buttons.Children.Add(_newSnippetButton);
         buttons.Children.Add(_saveSnippetButton);
-        buttons.Children.Add(_pasteSnippetButton);
+        buttons.Children.Add(_copySnippetButton);
         buttons.Children.Add(_deleteSnippetButton);
         details.Children.Add(buttons);
+        _snippetCopyStatus.TextWrapping = TextWrapping.Wrap;
+        _snippetCopyStatus.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(_snippetCopyStatus, AutomationLiveSetting.Polite);
+        details.Children.Add(_snippetCopyStatus);
         _snippetDetailsCard = Card(details);
         Grid.SetColumn(_snippetDetailsCard, 1);
         _snippetLayoutGrid.Children.Add(_snippetDetailsCard);
@@ -3759,7 +3789,7 @@ public sealed class MainWindow : Window
         var configured = _runtime.IsHistoryAccessLockConfigured;
         var enabled = _runtime.IsHistoryAccessLockEnabled;
         SetCommandButton(_historyAccessLockPinButton, "\uE72E", configured ? _runtime.Translate("ChangePin") : _runtime.Translate("SetPin"));
-        SetCommandButton(_historyAccessLockResetButton, "\uE777", _runtime.Translate("ResetPin"));
+        SetCommandButton(_historyAccessLockResetButton, "\uE777", _runtime.Translate("ResetPinAndClearHistory"));
         SetCommandButton(_historyAccessLockNowButton, "\uE785", _runtime.Translate("LockNow"));
         _historyAccessLockTimeoutBox.IsEnabled = configured;
         _historyAccessLockResetButton.IsEnabled = configured;
@@ -5023,13 +5053,25 @@ public sealed class MainWindow : Window
         UpdateSelectedSnippetText();
     }
 
+    private void RefreshSnippetCopyStatus()
+    {
+        _snippetCopyStatus.Text = _snippetCopyStatusKey is { } key ? _runtime.Translate(key) : string.Empty;
+        _snippetCopyStatus.Visibility = _snippetCopyStatusKey is null ? Visibility.Collapsed : Visibility.Visible;
+        if (FrameworkElementAutomationPeer.FromElement(_snippetCopyStatus) is { } peer)
+        {
+            peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
+    }
+
     private void UpdateSelectedSnippetText()
     {
+        _snippetCopyStatusKey = null;
+        RefreshSnippetCopyStatus();
         var locked = _runtime.RequiresHistoryAccessUnlock;
         var selected = locked ? null : _selectedSnippet;
         var canEdit = selected is not null;
         _saveSnippetButton.IsEnabled = canEdit;
-        _pasteSnippetButton.IsEnabled = canEdit;
+        _copySnippetButton.IsEnabled = canEdit;
         _deleteSnippetButton.IsEnabled = canEdit;
 
         if (selected is null)
@@ -5394,6 +5436,7 @@ public sealed class MainWindow : Window
             Spacing = 12,
             Children =
             {
+                DescriptionText("SnippetDestinationHint", fontSize: 12, wrapping: TextWrapping.Wrap),
                 SnippetEditorField("SnippetFolder", folderBox),
                 SnippetEditorField("SnippetName", nameBox),
                 SnippetEditorField("SnippetText", textBox),

@@ -399,13 +399,36 @@ public sealed class CliptonRuntime : IDisposable
             return;
         }
 
+        var version = ProtectedAccessVersion;
         var snippetText = snippet.Text;
         var requiresFilePaths = SnippetTemplateRenderer.RequiresFilePaths(snippetText);
         QueueClipboardPaste(() =>
         {
+            if (!CanUseProtectedData(version)) return false;
             var filePaths = requiresFilePaths ? GetCurrentClipboardFilePaths() : null;
-            return ClipboardBridge.PutText(SnippetTemplateRenderer.Render(snippetText, filePaths: filePaths));
-        }, sendPaste: true);
+            return CanUseProtectedData(version) && ClipboardBridge.PutText(SnippetTemplateRenderer.Render(snippetText, filePaths: filePaths));
+        }, sendPaste: true, snippetAccessVersion: version);
+    }
+
+    internal Task<bool> CopySnippetAsync(string folder, string name, Func<string, bool>? publish = null)
+    {
+        var version = ProtectedAccessVersion;
+        if (!CanUseProtectedData(version) || Snippets.Find(folder, name) is not { } snippet)
+        {
+            return Task.FromResult(false);
+        }
+
+        return _captureWorker.InvokeAsync(() =>
+        {
+            if (Volatile.Read(ref _disposeState) != 0 || !CanUseProtectedData(version))
+            {
+                return false;
+            }
+
+            var paths = SnippetTemplateRenderer.RequiresFilePaths(snippet.Text) ? GetCurrentClipboardFilePaths() : null;
+            return CanUseProtectedData(version) &&
+                (publish ?? ClipboardBridge.PutText)(SnippetTemplateRenderer.Render(snippet.Text, filePaths: paths));
+        });
     }
 
     public void PasteText(string text)
@@ -504,7 +527,7 @@ public sealed class CliptonRuntime : IDisposable
         QueueClipboardPaste(writeClipboard, sendPaste, () => tempPasteFilePath);
     }
 
-    private void QueueClipboardPaste(Func<bool> writeClipboard, bool sendPaste, Func<string?>? tempPasteFilePath = null)
+    private void QueueClipboardPaste(Func<bool> writeClipboard, bool sendPaste, Func<string?>? tempPasteFilePath = null, long? snippetAccessVersion = null)
     {
         var pasteTargetWindow = _pasteTargetWindow;
         _pasteTargetWindow = default;
@@ -519,7 +542,18 @@ public sealed class CliptonRuntime : IDisposable
                 var sequenceAfterPublish = NativeMethods.GetClipboardSequenceNumber();
                 if (clipboardUpdated && sendPaste)
                 {
-                    SendPaste(pasteTargetWindow, pasteOperation, startedAt, sequenceBeforePublish, sequenceAfterPublish);
+                    if (!SendPaste(pasteTargetWindow, pasteOperation, startedAt, sequenceBeforePublish, sequenceAfterPublish, snippetAccessVersion)
+                        && snippetAccessVersion is { } version)
+                    {
+                        _dispatcherQueue?.TryEnqueue(() =>
+                        {
+                            if (!IsExiting && CanUseProtectedData(version) &&
+                                IsPublishedClipboardCurrent(sequenceAfterPublish, NativeMethods.GetClipboardSequenceNumber()))
+                            {
+                                _notifyIcon?.ShowInfo(Translate("SnippetPasteNotSent"));
+                            }
+                        });
+                    }
                 }
                 else
                 {
@@ -2581,7 +2615,8 @@ public sealed class CliptonRuntime : IDisposable
             GetEffectiveCulture(),
             Settings.QuickMenuShowCapturedAt,
             startInSearchMode,
-            SearchQuickMenuItems);
+            SearchQuickMenuItems,
+            Translate("QuickMenuActionHint"));
     }
 
     private CultureInfo GetEffectiveCulture()
@@ -3671,26 +3706,29 @@ public sealed class CliptonRuntime : IDisposable
             : new PasteTargetWindowIdentity(window, threadId, processId);
     }
 
-    private void SendPaste(
+    private bool SendPaste(
         PasteTargetWindowIdentity pasteTargetWindow,
         long pasteOperation,
         long startedAt,
         uint sequenceBeforePublish,
-        uint sequenceAfterPublish)
+        uint sequenceAfterPublish,
+        long? snippetAccessVersion)
     {
+        if (snippetAccessVersion is { } accessVersion && !CanUseProtectedData(accessVersion)) return false;
+
         var targetRestored = RestorePasteTarget(pasteTargetWindow)
             && WaitForPasteTargetForeground(pasteTargetWindow);
         if (!targetRestored)
         {
             AppDiagnostics.Warning("Paste", $"Paste operation {pasteOperation} was canceled because the original target window could not be restored; target={pasteTargetWindow.Handle}, sequenceBeforePublish={sequenceBeforePublish}, sequenceAfterPublish={sequenceAfterPublish}, sequenceAfterActivation={NativeMethods.GetClipboardSequenceNumber()}, elapsedMs={Environment.TickCount64 - startedAt}.");
-            return;
+            return false;
         }
 
         var sequenceAfterActivation = NativeMethods.GetClipboardSequenceNumber();
         if (!WaitForModifierKeyRelease())
         {
             AppDiagnostics.Warning("Paste", $"Paste operation {pasteOperation} was canceled because a modifier key remained pressed; target={pasteTargetWindow.Handle}, sequenceBeforePublish={sequenceBeforePublish}, sequenceAfterPublish={sequenceAfterPublish}, sequenceAfterActivation={sequenceAfterActivation}, sequenceBeforeKeys={NativeMethods.GetClipboardSequenceNumber()}, elapsedMs={Environment.TickCount64 - startedAt}.");
-            return;
+            return false;
         }
 
         // Revalidate immediately before injecting keys. The HWND may have been destroyed
@@ -3700,14 +3738,16 @@ public sealed class CliptonRuntime : IDisposable
         if (!IsPublishedClipboardCurrent(sequenceAfterPublish, sequenceBeforeKeys))
         {
             AppDiagnostics.Warning("Paste", $"Paste operation {pasteOperation} was canceled because the published clipboard sequence could not be confirmed.");
-            return;
+            return false;
         }
 
         if (!isTargetForeground)
         {
             AppDiagnostics.Warning("Paste", $"Paste operation {pasteOperation} was canceled because focus moved away from the original target window; target={pasteTargetWindow.Handle}, sequenceBeforePublish={sequenceBeforePublish}, sequenceAfterPublish={sequenceAfterPublish}, sequenceAfterActivation={sequenceAfterActivation}, sequenceBeforeKeys={sequenceBeforeKeys}, elapsedMs={Environment.TickCount64 - startedAt}.");
-            return;
+            return false;
         }
+
+        if (snippetAccessVersion is { } currentVersion && !CanUseProtectedData(currentVersion)) return false;
 
         NativeMethods.keybd_event(NativeMethods.VkControl, 0, 0, UIntPtr.Zero);
         NativeMethods.keybd_event(NativeMethods.VkV, 0, 0, UIntPtr.Zero);
@@ -3716,6 +3756,7 @@ public sealed class CliptonRuntime : IDisposable
         NativeMethods.keybd_event(NativeMethods.VkControl, 0, NativeMethods.KeyeventfKeyup, UIntPtr.Zero);
 
         AppDiagnostics.Info("Paste", $"Paste operation {pasteOperation} phases: target={pasteTargetWindow.Handle}, sequenceBeforePublish={sequenceBeforePublish}, sequenceAfterPublish={sequenceAfterPublish}, sequenceAfterActivation={sequenceAfterActivation}, sequenceBeforeKeys={sequenceBeforeKeys}, elapsedMs={Environment.TickCount64 - startedAt}.");
+        return true;
     }
 
     internal static bool IsPublishedClipboardCurrent(uint published, uint current)
@@ -3963,10 +4004,10 @@ public sealed class CliptonRuntime : IDisposable
         }
 
         var plainTextShortcut = Settings.QuickMenuShortcuts?.PastePlainText;
-        var hint = "Enter / E";
+        var hint = $"{Translate("Paste")} Enter / {Translate("EditSnippet")} E";
         return string.IsNullOrWhiteSpace(plainTextShortcut)
             ? hint
-            : $"{hint} / {plainTextShortcut}";
+            : $"{hint} / {Translate("PlainText")} {plainTextShortcut}";
     }
 
     private static string GetHistoryIconGlyph(ClipboardSnapshot item, MaskedHistoryKind maskedKind)
@@ -4494,7 +4535,7 @@ public sealed class CliptonRuntime : IDisposable
             snippet.Name,
             string.IsNullOrWhiteSpace(snippet.Folder) ? Translate("Snippets") : snippet.Folder,
             "S",
-            "Enter / E",
+            $"{Translate("Paste")} Enter / {Translate("EditSnippet")} E",
             () => PasteSnippet(snippet.Folder, snippet.Name),
             PlainTextInvoke: () => PasteSnippet(snippet.Folder, snippet.Name),
             LazyPasteOptions: () => CreateTextPasteOptions(RenderSnippetText),
