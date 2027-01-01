@@ -4,6 +4,32 @@ namespace Clipton.Core.Tests;
 
 public sealed class LocalizationCatalogTests
 {
+    [Theory]
+    [InlineData("ja")]
+    [InlineData("en")]
+    [InlineData("de")]
+    [InlineData("es")]
+    [InlineData("fr")]
+    [InlineData("ko")]
+    [InlineData("zh-Hans")]
+    public void SettingsConsequencesUseConciseLocalizedSummariesWhileDetailedHelpRemains(string locale)
+    {
+        var catalog = new LocalizationCatalog();
+        string[] concise = ["PersistHistorySummary", "SourceMetadataSummary", "MaskPreviewSummary", "HistoryPinSummary",
+            "DataDirectoryRestartSummary", "DiagnosticLoggingSummary", "StoreUpdateConsentSummary", "LocalPrivacySummary",
+            "ExcludedAppsInputHint", "MaskPatternInputHint", "MaskPrefixHelp", "StoreUpdateFailedSummary"];
+        foreach (var key in concise)
+        {
+            var value = catalog.Translate(locale,key);
+            Assert.NotEqual(key,value);
+            Assert.False(string.IsNullOrWhiteSpace(value));
+            if (locale != "en") Assert.NotEqual(catalog.Translate("en",key),value);
+        }
+        Assert.False(string.IsNullOrWhiteSpace(catalog.Translate(locale,"MaskSensitiveContentDescription")));
+        Assert.False(string.IsNullOrWhiteSpace(catalog.Translate(locale,"SaveHistorySourceMetadataDescription")));
+        Assert.False(string.IsNullOrWhiteSpace(catalog.Translate(locale,"StoreUpdateDescription")));
+    }
+
     [Fact]
     public void Translate_ReturnsJapaneseResource()
     {

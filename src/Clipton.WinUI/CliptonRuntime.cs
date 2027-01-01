@@ -33,7 +33,6 @@ namespace Clipton.WinUI;
 public sealed class CliptonRuntime : IDisposable
 {
     private const int QuickMenuWarmupIdleDelayMilliseconds = 750;
-    private const int QuickMenuWarmupCacheWaitMilliseconds = 3000;
     private const int QuickMenuWarmupMaxRootItems = 256;
     private const long QuickMenuWarmupTextBudget = 512 * 1024;
     // Only a small prefix of persisted history is loaded at startup. Older items stay on
@@ -83,6 +82,7 @@ public sealed class CliptonRuntime : IDisposable
     private int _loadedPersistedHistoryCount;
     private readonly HashSet<string> _loadedPersistedHistoryIds = new(StringComparer.Ordinal);
     private HotkeyMessageWindow? _messageWindow;
+    private Action<string>? _shortcutCapture;
     private NativeTrayIcon? _notifyIcon;
     private StoreUpdateMonitor? _storeUpdateMonitor;
     private Window? _lifetimeWindow;
@@ -105,7 +105,6 @@ public sealed class CliptonRuntime : IDisposable
     private readonly CancellationTokenSource _menuCachePreparation = new();
     private readonly CancellationTokenSource _quickMenuWarmupCancellation = new();
     private CancellationTokenSource? _quickMenuWarmupScheduleCancellation;
-    private Task? _menuCachePreparationTask;
     private int _quickMenuConfigurationVersion;
 
     /// <summary>
@@ -130,6 +129,12 @@ public sealed class CliptonRuntime : IDisposable
         DataDirectory = appData;
         IsSafeMode = isSafeMode;
         Settings = _settingsStore.Load();
+        // A pending privacy stop survives a locked settings file and restart.
+        if (HasPauseCaptureMarker())
+        {
+            Settings.PauseCapture = true;
+            _pauseCaptureNeedsSave = true;
+        }
         AppDiagnostics.Configure(Settings.DiagnosticLoggingEnabled || AppProfiler.Enabled);
         AppProfiler.Mark("Settings loaded.");
         History = new ClipboardHistory(Settings.MaxHistoryItems);
@@ -157,7 +162,7 @@ public sealed class CliptonRuntime : IDisposable
         if (Settings.PersistEncryptedHistory && !isSafeMode)
         {
             var token = _menuCachePreparation.Token;
-            _menuCachePreparationTask = Task.Run(() => _historyStore.PrepareMenuCache(token));
+            _ = Task.Run(() => _historyStore.PrepareMenuCache(token));
         }
         _accessibilitySettings = isSafeMode ? null : TryCreateAccessibilitySettings();
         if (_accessibilitySettings is not null)
@@ -371,6 +376,54 @@ public sealed class CliptonRuntime : IDisposable
         }
     }
 
+    // History management copies to the clipboard without sending an input/paste command.
+    // The captured access version is checked immediately before the worker publishes.
+    internal async Task<bool> CopyHistoryItemAsync(string id, Func<ClipboardSnapshot, bool>? publish = null)
+    {
+        var version = ProtectedAccessVersion;
+        if (Volatile.Read(ref _disposeState) != 0 || !CanUseProtectedData(version))
+            return false;
+        try
+        {
+            if (FindHistoryItem(id) is not { } item)
+                return false;
+            var copied = await _captureWorker.InvokeAsync(() =>
+                Volatile.Read(ref _disposeState) == 0 && CanUseProtectedData(version)
+                && (publish ?? (snapshot => ClipboardBridge.Put(snapshot, asPlainText: false)))(item));
+            return copied && CanUseProtectedData(version) && Volatile.Read(ref _disposeState) == 0;
+        }
+        catch (Exception exception)
+        {
+            AppDiagnostics.Log(exception, "Copy selected history item");
+            return false;
+        }
+    }
+
+    // The detail pane must not expose a registered snippet or protected string
+    // which the corresponding list row intentionally masks.
+    internal string GetHistoryDetailDisplayText(ClipboardSnapshot snapshot, string fallback)
+    {
+        if (RequiresHistoryAccessUnlock)
+            return string.Empty;
+        var plainText = ClipboardBridge.GetPlainText(snapshot);
+        if (Snippets.FindByText(plainText) is not null
+            || (Settings.MaskSensitiveContent && CreateMaskedPreview(plainText) is not null))
+            return fallback;
+        // Do not feed multi-megabyte text into WinUI's TextBox layout. Copy
+        // always uses the original snapshot, not this bounded visual preview.
+        const int maximumPreviewLength = 65536;
+        if (!string.IsNullOrWhiteSpace(plainText))
+        {
+            if (plainText.Length <= maximumPreviewLength) return plainText;
+            var length = char.IsHighSurrogate(plainText[maximumPreviewLength - 1])
+                ? maximumPreviewLength - 1 : maximumPreviewLength;
+            return plainText[..length] + "\u2026";
+        }
+        if (snapshot.FilePaths.Count > 0)
+            return string.Join(Environment.NewLine, snapshot.FilePaths.Select(Path.GetFileName));
+        return fallback;
+    }
+
     public void PasteHistoryItem(string id, bool asPlainText)
     {
         if (RequiresHistoryAccessUnlock)
@@ -401,13 +454,36 @@ public sealed class CliptonRuntime : IDisposable
             return;
         }
 
+        var version = ProtectedAccessVersion;
         var snippetText = snippet.Text;
         var requiresFilePaths = SnippetTemplateRenderer.RequiresFilePaths(snippetText);
         QueueClipboardPaste(() =>
         {
+            if (!CanUseProtectedData(version)) return false;
             var filePaths = requiresFilePaths ? GetCurrentClipboardFilePaths() : null;
-            return ClipboardBridge.PutText(SnippetTemplateRenderer.Render(snippetText, filePaths: filePaths));
-        }, sendPaste: true);
+            return CanUseProtectedData(version) && ClipboardBridge.PutText(SnippetTemplateRenderer.Render(snippetText, filePaths: filePaths));
+        }, sendPaste: true, snippetAccessVersion: version);
+    }
+
+    internal Task<bool> CopySnippetAsync(string folder, string name, Func<string, bool>? publish = null)
+    {
+        var version = ProtectedAccessVersion;
+        if (!CanUseProtectedData(version) || Snippets.Find(folder, name) is not { } snippet)
+        {
+            return Task.FromResult(false);
+        }
+
+        return _captureWorker.InvokeAsync(() =>
+        {
+            if (Volatile.Read(ref _disposeState) != 0 || !CanUseProtectedData(version))
+            {
+                return false;
+            }
+
+            var paths = SnippetTemplateRenderer.RequiresFilePaths(snippet.Text) ? GetCurrentClipboardFilePaths() : null;
+            return CanUseProtectedData(version) &&
+                (publish ?? ClipboardBridge.PutText)(SnippetTemplateRenderer.Render(snippet.Text, filePaths: paths));
+        });
     }
 
     public void PasteText(string text)
@@ -506,7 +582,7 @@ public sealed class CliptonRuntime : IDisposable
         QueueClipboardPaste(writeClipboard, sendPaste, () => tempPasteFilePath);
     }
 
-    private void QueueClipboardPaste(Func<bool> writeClipboard, bool sendPaste, Func<string?>? tempPasteFilePath = null)
+    private void QueueClipboardPaste(Func<bool> writeClipboard, bool sendPaste, Func<string?>? tempPasteFilePath = null, long? snippetAccessVersion = null)
     {
         var pasteTargetWindow = _pasteTargetWindow;
         _pasteTargetWindow = default;
@@ -521,7 +597,18 @@ public sealed class CliptonRuntime : IDisposable
                 var sequenceAfterPublish = NativeMethods.GetClipboardSequenceNumber();
                 if (clipboardUpdated && sendPaste)
                 {
-                    SendPaste(pasteTargetWindow, pasteOperation, startedAt, sequenceBeforePublish, sequenceAfterPublish);
+                    if (!SendPaste(pasteTargetWindow, pasteOperation, startedAt, sequenceBeforePublish, sequenceAfterPublish, snippetAccessVersion)
+                        && snippetAccessVersion is { } version)
+                    {
+                        _dispatcherQueue?.TryEnqueue(() =>
+                        {
+                            if (!IsExiting && CanUseProtectedData(version) &&
+                                IsPublishedClipboardCurrent(sequenceAfterPublish, NativeMethods.GetClipboardSequenceNumber()))
+                            {
+                                _notifyIcon?.ShowInfo(Translate("SnippetPasteNotSent"));
+                            }
+                        });
+                    }
                 }
                 else
                 {
@@ -700,17 +787,41 @@ public sealed class CliptonRuntime : IDisposable
 
     public void ResetHistoryAccessLockAndClearProtectedData()
     {
+        // Keep the PIN in force until all protected stores, including legacy files,
+        // have been cleared. A blocked file must leave the user able to retry.
+        LockHistoryAccess();
+        lock (_historyPersistChainGate)
+        {
+            Interlocked.Increment(ref _historySaveVersion);
+            CancelPendingHistorySaveDebounce();
+            _historyPersistChain.GetAwaiter().GetResult();
+            Interlocked.Increment(ref _historyImportGeneration);
+            _historyStore.Delete(includeMigrationBackup: true);
+            ClearResidentHistory();
+        }
+
+        ClearHistoryImageFiles(requireSuccess: true);
+        File.Delete(_legacySnippetPath);
+        ClearSnippets();
+
+        var previous = (Settings.HistoryAccessLockEnabled, Settings.HistoryAccessLockPinSalt,
+            Settings.HistoryAccessLockPinHash, Settings.HistoryAccessLockTimeoutMinutes);
         Settings.HistoryAccessLockEnabled = false;
         Settings.HistoryAccessLockPinSalt = string.Empty;
         Settings.HistoryAccessLockPinHash = string.Empty;
         Settings.HistoryAccessLockTimeoutMinutes = HistoryAccessLockCredential.DefaultTimeoutMinutes;
-        _historyAccessUnlockedUntilUtc = null;
+        try
+        {
+            SaveSettings();
+        }
+        catch
+        {
+            (Settings.HistoryAccessLockEnabled, Settings.HistoryAccessLockPinSalt,
+                Settings.HistoryAccessLockPinHash, Settings.HistoryAccessLockTimeoutMinutes) = previous;
+            throw;
+        }
+
         ClearHistoryAccessUnlockFailures();
-        StopHistoryAccessLockTimer();
-        DismissProtectedWindows();
-        InvalidateCachedQuickMenus();
-        ClearHistory();
-        ClearSnippets();
     }
 
     public void RefreshHistoryAccessUnlockWindow()
@@ -813,10 +924,89 @@ public sealed class CliptonRuntime : IDisposable
         _historyAccessLockTimer = null;
     }
 
-    public void SetPauseCapture(bool paused)
+    private volatile bool _pauseCaptureTransition;
+    private bool _pauseCaptureNeedsSave;
+    private string PauseCaptureMarkerPath => Path.Combine(DataDirectory, "capture-paused.pending");
+    internal bool PauseCaptureNeedsSave => _pauseCaptureNeedsSave;
+    internal bool IsCapturePaused => _pauseCaptureTransition || Settings.PauseCapture;
+
+    private bool HasPauseCaptureMarker()
     {
-        Settings.PauseCapture = paused;
-        SaveSettings();
+        try
+        {
+            // Existence is sufficient. An unreadable marker must not be
+            // interpreted as consent to resume clipboard capture.
+            File.GetAttributes(PauseCaptureMarkerPath);
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        catch (IOException) { return true; }
+        catch (UnauthorizedAccessException) { return true; }
+    }
+
+    private void EnsurePauseCaptureMarker()
+    {
+        Directory.CreateDirectory(DataDirectory);
+        // CreateNew is atomic; even an empty marker means paused. Flush the
+        // intent before saving, and never replace an existing pending marker.
+        FileStream marker;
+        try
+        {
+            marker = new FileStream(PauseCaptureMarkerPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+        }
+        catch (IOException) when (File.Exists(PauseCaptureMarkerPath))
+        {
+            // A prior stop/unfinished resume still protects the next launch.
+            return;
+        }
+        using (marker)
+        {
+            marker.WriteByte(1);
+            marker.Flush(flushToDisk: true);
+        }
+    }
+
+    public bool SetPauseCapture(bool paused)
+    {
+        // While changing the setting, neither a background clipboard read nor
+        // a queued UI commit may resume capture before durable success.
+        _pauseCaptureTransition = true;
+        try
+        {
+            // Stop immediately, before touching disk. A pending marker also
+            // guards a crash between saving a resume and clearing the marker.
+            Settings.PauseCapture = true;
+            try { EnsurePauseCaptureMarker(); }
+            catch (Exception markerError) when (markerError is IOException or UnauthorizedAccessException)
+            {
+                if (!paused) throw;
+                // A normal durable pause can still succeed if creating the
+                // marker fails. The failure path below warns if neither works.
+                AppDiagnostics.Log(markerError, "Create capture pause marker");
+            }
+            Settings.PauseCapture = paused;
+            SaveSettings();
+            File.Delete(PauseCaptureMarkerPath);
+            _pauseCaptureNeedsSave = false;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Settings.PauseCapture = true;
+            _pauseCaptureNeedsSave = true;
+            AppDiagnostics.Log(ex, "Save capture pause");
+            try { EnsurePauseCaptureMarker(); }
+            catch (Exception markerError) when (markerError is IOException or UnauthorizedAccessException)
+            {
+                AppDiagnostics.Log(markerError, "Save capture pause marker");
+            }
+            return false;
+        }
+        finally
+        {
+            _pauseCaptureTransition = false;
+        }
     }
 
     public void SetExcludedCaptureApplicationPatterns(IEnumerable<string>? patterns)
@@ -1069,40 +1259,35 @@ public sealed class CliptonRuntime : IDisposable
         SaveSettings();
     }
 
-    public void SetQuickMenuShortcut(string action, string shortcut)
-    {
-        Settings.QuickMenuShortcuts ??= new QuickMenuShortcutSettings();
-        switch (action)
-        {
-            case nameof(QuickMenuShortcutSettings.Search):
-                Settings.QuickMenuShortcuts.Search = NormalizeQuickMenuShortcut(
-                    shortcut,
-                    QuickMenuShortcutSettings.DefaultSearch,
-                    ["Ctrl+S", "Ctrl+F", "S", "F"]);
-                break;
-            case nameof(QuickMenuShortcutSettings.PastePlainText):
-                Settings.QuickMenuShortcuts.PastePlainText = NormalizeQuickMenuShortcut(
-                    shortcut,
-                    QuickMenuShortcutSettings.DefaultPastePlainText,
-                    ["T", "P", "Ctrl+T", "Ctrl+P"]);
-                break;
-            case nameof(QuickMenuShortcutSettings.ToggleMaskReveal):
-                Settings.QuickMenuShortcuts.ToggleMaskReveal = NormalizeQuickMenuShortcut(
-                    shortcut,
-                    QuickMenuShortcutSettings.DefaultToggleMaskReveal,
-                    ["Ctrl+M"]);
-                break;
-            case nameof(QuickMenuShortcutSettings.ToggleCapturedAt):
-                Settings.QuickMenuShortcuts.ToggleCapturedAt = NormalizeQuickMenuShortcut(
-                    shortcut,
-                    QuickMenuShortcutSettings.DefaultToggleCapturedAt,
-                    ["Ctrl+D", "D"]);
-                break;
-            default:
-                return;
-        }
+    public ShortcutInputResult ResetQuickMenuShortcut(string action) =>
+        SetQuickMenuShortcut(action, QuickMenuShortcutPolicy.DefaultFor(action));
 
-        SaveSettings();
+    public ShortcutInputResult SetQuickMenuShortcut(string action, string shortcut)
+    {
+        var previous = Settings.QuickMenuShortcuts ?? new QuickMenuShortcutSettings();
+        var candidate = new QuickMenuShortcutSettings
+        {
+            Search = previous.Search,
+            PastePlainText = previous.PastePlainText,
+            ToggleMaskReveal = previous.ToggleMaskReveal,
+            ToggleCapturedAt = previous.ToggleCapturedAt
+        };
+        var result = QuickMenuShortcutPolicy.Change(candidate, action, shortcut, Settings.Hotkey);
+        if (result != ShortcutInputResult.Valid) return result;
+        Settings.QuickMenuShortcuts = candidate;
+        try
+        {
+            SaveSettings();
+        }
+        catch (Exception ex)
+        {
+            Settings.QuickMenuShortcuts = previous;
+            AppDiagnostics.Log(ex, "Save quick menu shortcut");
+            return ShortcutInputResult.SaveFailed;
+        }
+        InvalidateCachedQuickMenus();
+        ScheduleQuickMenuWarmup();
+        return ShortcutInputResult.Valid;
     }
 
     public void RemoveHistoryItem(string id)
@@ -1195,12 +1380,7 @@ public sealed class CliptonRuntime : IDisposable
     {
         ThrowIfHistoryAccessLocked();
 
-        var updated = new SnippetCatalog();
-        foreach (var item in Snippets.Snippets)
-        {
-            updated.Upsert(item);
-        }
-
+        var updated = CopySnippets();
         var originalEntry = original is null ? null : updated.Find(original.Folder, original.Name);
         if (originalEntry is not null && !ReferenceEquals(originalEntry, updated.Find(snippet.Folder, snippet.Name)))
         {
@@ -1208,6 +1388,21 @@ public sealed class CliptonRuntime : IDisposable
         }
 
         updated.Upsert(snippet);
+        CommitSnippets(updated);
+    }
+
+    private SnippetCatalog CopySnippets()
+    {
+        var copy = new SnippetCatalog();
+        foreach (var item in Snippets.Snippets)
+        {
+            copy.Upsert(item);
+        }
+        return copy;
+    }
+
+    private void CommitSnippets(SnippetCatalog updated)
+    {
         SaveSnippets(_snippetPath, updated);
         Snippets = updated;
     }
@@ -1216,9 +1411,10 @@ public sealed class CliptonRuntime : IDisposable
     {
         ThrowIfHistoryAccessLocked();
 
-        if (Snippets.Remove(folder, name))
+        var updated = CopySnippets();
+        if (updated.Remove(folder, name))
         {
-            SaveSnippets(_snippetPath, Snippets);
+            CommitSnippets(updated);
             _mainWindow?.RefreshItems();
         }
     }
@@ -1510,22 +1706,45 @@ public sealed class CliptonRuntime : IDisposable
         return ImportSnippets(ReadEncryptedExportFile<SnippetExportDto>(path, SnippetExportKind, passphrase));
     }
 
+    internal async Task<int?> ImportSnippetsWithConfirmationAsync(
+        string path, string? passphrase, Func<SnippetImportPreview, Task<bool>> confirm)
+    {
+        ThrowIfHistoryAccessLocked();
+        var version = ProtectedAccessVersion;
+        var dto = passphrase is null
+            ? ReadExportFile<SnippetExportDto>(path)
+            : ReadEncryptedExportFile<SnippetExportDto>(path, SnippetExportKind, passphrase);
+        while (CanUseProtectedData(version))
+        {
+            // Keep the confirmed backup fixed, even if its file changes during the dialog.
+            var catalog = Snippets;
+            if (!await confirm(PreviewImportSnippets(dto)) || !CanUseProtectedData(version)) return null;
+            if (ReferenceEquals(catalog, Snippets)) return ImportSnippets(dto);
+        }
+        return null;
+    }
+
+    private static bool IsImportableSnippet(Snippet? snippet) =>
+        snippet is not null && !string.IsNullOrWhiteSpace(snippet.Name) && snippet.Text is not null;
+
     private int ImportSnippets(SnippetExportDto dto)
     {
         var items = dto.Items ?? throw new InvalidOperationException("The selected file does not contain snippet items.");
+        var updated = CopySnippets();
         var imported = 0;
         foreach (var snippet in items)
         {
-            if (string.IsNullOrWhiteSpace(snippet.Name))
+            if (!IsImportableSnippet(snippet))
             {
                 continue;
             }
 
-            Snippets.Upsert(snippet);
+            updated.Upsert(snippet);
             imported++;
         }
 
-        SaveSnippets(_snippetPath, Snippets);
+        if (imported == 0) return 0;
+        CommitSnippets(updated);
         _mainWindow?.RefreshItems();
         return imported;
     }
@@ -1548,17 +1767,26 @@ public sealed class CliptonRuntime : IDisposable
     {
         var items = dto.Items ?? throw new InvalidOperationException("The selected file does not contain snippet items.");
         var validItems = items
-            .Where(snippet => !string.IsNullOrWhiteSpace(snippet.Name))
+            .Where(IsImportableSnippet)
             .ToArray();
         var replacementKeys = validItems
-            .Where(snippet => Snippets.Find(snippet.Folder, snippet.Name) is not null)
-            .Select(snippet => $"{snippet.Folder.Trim()}\u001F{snippet.Name.Trim()}")
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(snippet => Snippets.Find(snippet.Folder, snippet.Name))
+            .Where(existing => existing is not null)
+            .Distinct()
             .Count();
         return new SnippetImportPreview(items.Length, validItems.Length, replacementKeys);
     }
 
     public void ClearHistory()
+    {
+        ClearResidentHistory();
+        SaveSettings();
+        SaveHistory();
+        ClearHistoryImageFiles();
+        _mainWindow?.RefreshItems();
+    }
+
+    private void ClearResidentHistory()
     {
         History.Clear();
         _deletedHistoryIds.Clear();
@@ -1566,37 +1794,58 @@ public sealed class CliptonRuntime : IDisposable
         _loadedPersistedHistoryCount = 0;
         _loadedPersistedHistoryIds.Clear();
         Settings.PinnedHistoryIds = [];
-        SaveSettings();
-        SaveHistory();
-        ClearHistoryImageFiles();
-        _mainWindow?.RefreshItems();
     }
 
     public void ClearSnippets()
     {
-        Snippets.Clear();
-        SaveSnippets(_snippetPath, Snippets);
+        CommitSnippets(new SnippetCatalog());
         _mainWindow?.RefreshItems();
     }
 
-    public bool SetHotkey(string hotkey)
+    private bool _hotkeyNeedsSave;
+
+    internal bool HotkeyNeedsSave => _hotkeyNeedsSave;
+
+    public bool SetHotkey(string hotkey) => ApplyHotkey(hotkey) == ShortcutInputResult.Valid;
+
+    public ShortcutInputResult ApplyHotkey(string hotkey) =>
+        ApplyHotkey(hotkey, gesture => _messageWindow?.Register(gesture) == true);
+
+    // Injectable native call allows persistence/rollback tests without
+    // registering global keys or starting a clipboard listener.
+    internal ShortcutInputResult ApplyHotkey(string hotkey, Func<HotkeyGesture, bool> register)
     {
-        if (!HotkeyGesture.TryParse(hotkey, out var gesture))
-        {
-            return false;
-        }
-
+        if (!HotkeyGesture.TryParse(hotkey, out var gesture)) return ShortcutInputResult.Invalid;
         var previousHotkey = Settings.Hotkey;
+        var same = string.Equals(previousHotkey, gesture.ToString(), StringComparison.OrdinalIgnoreCase);
+        if (!same && (!gesture.IsAvailableForNewAssignment()
+            || QuickMenuShortcutPolicy.ConflictsWithGlobal(Settings.QuickMenuShortcuts, gesture.ToString())))
+            return ShortcutInputResult.Invalid;
+        // A saved gesture may not actually be registered after startup conflicts.
+        // HotkeyRegistrationState makes an already-active gesture a no-op.
+        if (!register(gesture)) return ShortcutInputResult.Conflict;
+        if (same && !_hotkeyNeedsSave) return ShortcutInputResult.Valid;
         Settings.Hotkey = gesture.ToString();
-        if (!RegisterHotkey())
+        try
         {
-            Settings.Hotkey = previousHotkey;
-            RegisterHotkey();
-            return false;
+            SaveSettings();
+            _hotkeyNeedsSave = false;
+            return ShortcutInputResult.Valid;
         }
-
-        SaveSettings();
-        return true;
+        catch (Exception ex)
+        {
+            AppDiagnostics.Log(ex, "Save global shortcut");
+            if (!same && HotkeyGesture.TryParse(previousHotkey, out var previousGesture) && register(previousGesture))
+            {
+                Settings.Hotkey = previousHotkey;
+                return _hotkeyNeedsSave ? ShortcutInputResult.RecoveryFailed : ShortcutInputResult.SaveFailed;
+            }
+            // The new binding remains authoritative if Windows would not
+            // restore the previous one. Show the real active shortcut and
+            // explicitly warn that it was not persisted; retry is supported.
+            _hotkeyNeedsSave = true;
+            return ShortcutInputResult.RecoveryFailed;
+        }
     }
 
     public bool ResetHotkey()
@@ -1604,15 +1853,13 @@ public sealed class CliptonRuntime : IDisposable
         return SetHotkey(HotkeyGesture.Default.ToString());
     }
 
-    public void SuspendHotkey()
-    {
-        _messageWindow?.Unregister();
-    }
+    // Suppress activation during capture without releasing the registered key
+    // (another app could claim it while the dialog is open). Its own WM_HOTKEY
+    // is routed back into the capture field, not into the clipboard menu.
+    public void BeginShortcutCapture(Action<string> onRegisteredHotkey) =>
+        Volatile.Write(ref _shortcutCapture, onRegisteredHotkey);
 
-    public void RestoreHotkey()
-    {
-        RegisterHotkey();
-    }
+    public void EndShortcutCapture() => Volatile.Write(ref _shortcutCapture, null);
 
     public void SetLocale(string locale)
     {
@@ -1767,16 +2014,8 @@ public sealed class CliptonRuntime : IDisposable
         try
         {
             await Task.Delay(QuickMenuWarmupIdleDelayMilliseconds, cancellationToken).ConfigureAwait(false);
-            if (_menuCachePreparationTask is { } cachePreparation)
-            {
-                var completed = await Task.WhenAny(cachePreparation,
-                    Task.Delay(QuickMenuWarmupCacheWaitMilliseconds, cancellationToken)).ConfigureAwait(false);
-                if (completed != cachePreparation)
-                {
-                    return;
-                }
-            }
-
+            // The selected menu only needs its own first few rows. Don't keep
+            // its first render waiting for unrelated history sidecars to warm.
             cancellationToken.ThrowIfCancellationRequested();
             _dispatcherQueue?.TryEnqueue(DispatcherQueuePriority.Low, () =>
             {
@@ -1971,6 +2210,15 @@ public sealed class CliptonRuntime : IDisposable
 
     private void ShowQuickMenuOnUiThread(IntPtr pasteTargetWindow)
     {
+        if (Volatile.Read(ref _shortcutCapture) is { } capture)
+        {
+            _dispatcherQueue?.TryEnqueue(() =>
+            {
+                if (ReferenceEquals(Volatile.Read(ref _shortcutCapture), capture))
+                    capture(Settings.Hotkey);
+            });
+            return;
+        }
         var now = Environment.TickCount64;
         if (now - Volatile.Read(ref _lastQuickMenuRequestTick) < QuickMenuHotkeyDebounceMilliseconds)
         {
@@ -1994,7 +2242,9 @@ public sealed class CliptonRuntime : IDisposable
             try
             {
                 Volatile.Write(ref _lastQuickMenuRequestTick, Environment.TickCount64);
-                if (await EnsureHistoryAccessUnlockedAsync(keepUnlockWindowVisible: false))
+                if (Volatile.Read(ref _shortcutCapture) is null
+                    && await EnsureHistoryAccessUnlockedAsync(keepUnlockWindowVisible: false)
+                    && Volatile.Read(ref _shortcutCapture) is null)
                 {
                     ShowQuickMenu();
                 }
@@ -2027,7 +2277,7 @@ public sealed class CliptonRuntime : IDisposable
 
     private ClipboardCaptureResult? CaptureClipboardSnapshotCore()
     {
-        if (Settings.PauseCapture)
+        if (IsCapturePaused)
         {
             return null;
         }
@@ -2036,6 +2286,7 @@ public sealed class CliptonRuntime : IDisposable
         ClipboardOriginMetadata? origin = null;
         var snapshot = ClipboardBridge.Capture((owner, currentSequence) =>
         {
+            if (IsCapturePaused) return false;
             sequence = currentSequence;
             if (sequence != 0 && (sequence == Volatile.Read(ref _lastCapturedClipboardSequence)
                 || sequence == Volatile.Read(ref _lastCutClipboardSequence)))
@@ -2200,7 +2451,7 @@ public sealed class CliptonRuntime : IDisposable
 
     private bool CommitCapturedClipboard(ClipboardCaptureResult result)
     {
-        if (IsExiting || Settings.PauseCapture ||
+        if (IsExiting || IsCapturePaused ||
             !CanCaptureFrom(Settings.ExcludedCaptureApplicationPatterns, result.Origin?.ApplicationName))
         {
             return false;
@@ -2529,7 +2780,8 @@ public sealed class CliptonRuntime : IDisposable
             GetEffectiveCulture(),
             Settings.QuickMenuShowCapturedAt,
             startInSearchMode,
-            SearchQuickMenuItems);
+            SearchQuickMenuItems,
+            Translate("QuickMenuActionHint"));
     }
 
     private CultureInfo GetEffectiveCulture()
@@ -2567,7 +2819,7 @@ public sealed class CliptonRuntime : IDisposable
         foreach (var id in directHistoryIds)
         {
             var resident = history.Resident.GetValueOrDefault(id);
-            var item = resident ?? _historyStore.LoadMenuSnapshot(id);
+            var item = resident ?? _historyStore.LoadMenuSnapshot(id, persistCacheOnMiss: false);
             if (item is not null)
             {
                 menuItems.Add(CreateHistoryMenuItem(ApplySourceMetadataPolicy(item), includeImageThumbnails,
@@ -2588,7 +2840,7 @@ public sealed class CliptonRuntime : IDisposable
                 "Enter",
                 () => { },
                 LazyChildren: () => pinnedItemIds
-                    .Select(id => history.Resident.GetValueOrDefault(id) ?? _historyStore.LoadMenuSnapshot(id))
+                    .Select(id => history.Resident.GetValueOrDefault(id) ?? _historyStore.LoadMenuSnapshot(id, persistCacheOnMiss: false))
                     .OfType<ClipboardSnapshot>()
                     .Select(item => CreateHistoryMenuItem(ApplySourceMetadataPolicy(item), includeImageThumbnails,
                         payloadOnDisk: !history.Resident.ContainsKey(item.Id)))
@@ -2599,7 +2851,8 @@ public sealed class CliptonRuntime : IDisposable
 
         if (includeSearchCommand && menuItems.Count > 0)
         {
-            menuItems.Add(new QuickMenuItem(
+            // Leave the newest item first so the initial keyboard action remains a paste.
+            menuItems.Insert(1, new QuickMenuItem(
                 Translate("SearchHistory"),
                 string.Empty,
                 string.Empty,
@@ -2833,16 +3086,13 @@ public sealed class CliptonRuntime : IDisposable
             // A background write can move the persisted boundary while this query runs.
             // Skip consumed ids instead of applying an old offset to a new manifest.
             excludedIds.UnionWith(loadedPersistedIds);
-            foreach (var id in _historyStore.GetOrderedIds())
+            var ids = _historyStore.GetOrderedIds().Where(excludedIds.Add);
+            foreach (var snapshot in _historyStore.LoadSearchSnapshots(ids, cancellationToken))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (excludedIds.Add(id) && _historyStore.LoadMenuSnapshot(id) is { } snapshot)
+                yield return ApplySourceMetadataPolicy(snapshot, saveSourceMetadata);
+                if (--capacity == 0)
                 {
-                    yield return ApplySourceMetadataPolicy(snapshot, saveSourceMetadata);
-                    if (--capacity == 0)
-                    {
-                        yield break;
-                    }
+                    yield break;
                 }
             }
         }
@@ -2885,7 +3135,7 @@ public sealed class CliptonRuntime : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             var resident = history.Resident.GetValueOrDefault(id);
-            var item = resident ?? _historyStore.LoadMenuSnapshot(id);
+            var item = resident ?? _historyStore.LoadMenuSnapshot(id, persistCacheOnMiss: false);
             if (item is null || !filter.MatchesDate(item.CapturedAt)
                 || !filter.MatchesPinned(IsHistoryPinned(id)) || !filter.MatchesType(item.Formats)) continue;
             item = ApplySourceMetadataPolicy(item);
@@ -3031,32 +3281,6 @@ public sealed class CliptonRuntime : IDisposable
         return folders;
     }
 
-    private static string NormalizeQuickMenuShortcut(string? shortcut, string fallback, IReadOnlyCollection<string> allowed)
-    {
-        if (string.IsNullOrWhiteSpace(shortcut))
-        {
-            return fallback;
-        }
-
-        var parts = shortcut.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0)
-        {
-            return fallback;
-        }
-
-        if (parts.Take(parts.Length - 1).Any(part => !part.Equals("Ctrl", StringComparison.OrdinalIgnoreCase)
-            && !part.Equals("Control", StringComparison.OrdinalIgnoreCase)))
-        {
-            return fallback;
-        }
-
-        var control = parts.Take(parts.Length - 1).Any(part => part.Equals("Ctrl", StringComparison.OrdinalIgnoreCase)
-            || part.Equals("Control", StringComparison.OrdinalIgnoreCase));
-        var key = parts[^1].ToUpperInvariant();
-        var normalized = control ? $"Ctrl+{key}" : key;
-        return allowed.FirstOrDefault(item => item.Equals(normalized, StringComparison.OrdinalIgnoreCase)) ?? fallback;
-    }
-
     private static string ResolveLocale(string locale)
     {
         return LocalizationCatalog.ResolveLocale(locale);
@@ -3089,7 +3313,7 @@ public sealed class CliptonRuntime : IDisposable
     {
         try
         {
-            return FormatPackageVersion(Windows.ApplicationModel.Package.Current.Id.Version);
+            return FormatAppDisplayVersion(FormatPackageVersion(Windows.ApplicationModel.Package.Current.Id.Version));
         }
         catch (InvalidOperationException)
         {
@@ -3099,10 +3323,30 @@ public sealed class CliptonRuntime : IDisposable
         var informationalVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         if (!string.IsNullOrWhiteSpace(informationalVersion))
         {
-            return informationalVersion;
+            return FormatAppDisplayVersion(informationalVersion);
         }
 
-        return assembly.GetName().Version?.ToString() ?? "0.0.0";
+        return FormatAppDisplayVersion(assembly.GetName().Version?.ToString() ?? "0.0.0");
+    }
+
+    internal static string FormatAppDisplayVersion(string version)
+    {
+        // Store metadata and file/assembly versions retain four components.
+        // Only the public About label elides the reserved zero revision for a
+        // valid, canonical CalVer. Preserve legacy and unknown fallback text.
+        if (Version.TryParse(version, out var parsed) && parsed.Revision == 0 &&
+            parsed.Major is >= 27 and <= 99 && parsed.Build is >= 1 and <= 65535 &&
+            string.Equals(parsed.ToString(4), version, StringComparison.Ordinal))
+        {
+            var month = parsed.Minor / 100;
+            var day = parsed.Minor % 100;
+            if (month is >= 1 and <= 12 && day >= 1 &&
+                day <= DateTime.DaysInMonth(2000 + parsed.Major, month))
+            {
+                return parsed.ToString(3);
+            }
+        }
+        return version;
     }
 
     private static string GetPackageStatus()
@@ -3621,26 +3865,29 @@ public sealed class CliptonRuntime : IDisposable
             : new PasteTargetWindowIdentity(window, threadId, processId);
     }
 
-    private void SendPaste(
+    private bool SendPaste(
         PasteTargetWindowIdentity pasteTargetWindow,
         long pasteOperation,
         long startedAt,
         uint sequenceBeforePublish,
-        uint sequenceAfterPublish)
+        uint sequenceAfterPublish,
+        long? snippetAccessVersion)
     {
+        if (snippetAccessVersion is { } accessVersion && !CanUseProtectedData(accessVersion)) return false;
+
         var targetRestored = RestorePasteTarget(pasteTargetWindow)
             && WaitForPasteTargetForeground(pasteTargetWindow);
         if (!targetRestored)
         {
             AppDiagnostics.Warning("Paste", $"Paste operation {pasteOperation} was canceled because the original target window could not be restored; target={pasteTargetWindow.Handle}, sequenceBeforePublish={sequenceBeforePublish}, sequenceAfterPublish={sequenceAfterPublish}, sequenceAfterActivation={NativeMethods.GetClipboardSequenceNumber()}, elapsedMs={Environment.TickCount64 - startedAt}.");
-            return;
+            return false;
         }
 
         var sequenceAfterActivation = NativeMethods.GetClipboardSequenceNumber();
         if (!WaitForModifierKeyRelease())
         {
             AppDiagnostics.Warning("Paste", $"Paste operation {pasteOperation} was canceled because a modifier key remained pressed; target={pasteTargetWindow.Handle}, sequenceBeforePublish={sequenceBeforePublish}, sequenceAfterPublish={sequenceAfterPublish}, sequenceAfterActivation={sequenceAfterActivation}, sequenceBeforeKeys={NativeMethods.GetClipboardSequenceNumber()}, elapsedMs={Environment.TickCount64 - startedAt}.");
-            return;
+            return false;
         }
 
         // Revalidate immediately before injecting keys. The HWND may have been destroyed
@@ -3650,14 +3897,16 @@ public sealed class CliptonRuntime : IDisposable
         if (!IsPublishedClipboardCurrent(sequenceAfterPublish, sequenceBeforeKeys))
         {
             AppDiagnostics.Warning("Paste", $"Paste operation {pasteOperation} was canceled because the published clipboard sequence could not be confirmed.");
-            return;
+            return false;
         }
 
         if (!isTargetForeground)
         {
             AppDiagnostics.Warning("Paste", $"Paste operation {pasteOperation} was canceled because focus moved away from the original target window; target={pasteTargetWindow.Handle}, sequenceBeforePublish={sequenceBeforePublish}, sequenceAfterPublish={sequenceAfterPublish}, sequenceAfterActivation={sequenceAfterActivation}, sequenceBeforeKeys={sequenceBeforeKeys}, elapsedMs={Environment.TickCount64 - startedAt}.");
-            return;
+            return false;
         }
+
+        if (snippetAccessVersion is { } currentVersion && !CanUseProtectedData(currentVersion)) return false;
 
         NativeMethods.keybd_event(NativeMethods.VkControl, 0, 0, UIntPtr.Zero);
         NativeMethods.keybd_event(NativeMethods.VkV, 0, 0, UIntPtr.Zero);
@@ -3666,6 +3915,7 @@ public sealed class CliptonRuntime : IDisposable
         NativeMethods.keybd_event(NativeMethods.VkControl, 0, NativeMethods.KeyeventfKeyup, UIntPtr.Zero);
 
         AppDiagnostics.Info("Paste", $"Paste operation {pasteOperation} phases: target={pasteTargetWindow.Handle}, sequenceBeforePublish={sequenceBeforePublish}, sequenceAfterPublish={sequenceAfterPublish}, sequenceAfterActivation={sequenceAfterActivation}, sequenceBeforeKeys={sequenceBeforeKeys}, elapsedMs={Environment.TickCount64 - startedAt}.");
+        return true;
     }
 
     internal static bool IsPublishedClipboardCurrent(uint published, uint current)
@@ -3846,7 +4096,23 @@ public sealed class CliptonRuntime : IDisposable
             SearchText: $"{plainText} {header} {display.FormatSummary} {GetKindLabel(item)}");
     }
 
-    private static string LimitMenuText(string text) => text.Length <= 512 ? text : text[..512] + "…";
+    internal static string LimitMenuText(string text)
+    {
+        const int limit = 512;
+        if (text.Length <= limit) return text;
+        var end = 0;
+        // Retain the existing UTF-16 budget without cutting a surrogate pair,
+        // combining sequence, or ZWJ emoji. No allocation proportional to text size.
+        var e = StringInfo.GetTextElementEnumerator(text);
+        while (e.MoveNext())
+        {
+            var next = e.ElementIndex;
+            if (next > limit) break;
+            end = next;
+        }
+
+        return text[..end] + "…";
+    }
 
     internal async Task<bool> CopyOrCutImageHistoryItemAsync(string id, bool cut, Func<byte[], bool>? writeImage = null)
     {
@@ -3913,10 +4179,10 @@ public sealed class CliptonRuntime : IDisposable
         }
 
         var plainTextShortcut = Settings.QuickMenuShortcuts?.PastePlainText;
-        var hint = "Enter / E";
+        var hint = $"{Translate("Paste")} Enter / {Translate("EditSnippet")} E";
         return string.IsNullOrWhiteSpace(plainTextShortcut)
             ? hint
-            : $"{hint} / {plainTextShortcut}";
+            : $"{hint} / {Translate("PlainText")} {plainTextShortcut}";
     }
 
     private static string GetHistoryIconGlyph(ClipboardSnapshot item, MaskedHistoryKind maskedKind)
@@ -3943,14 +4209,19 @@ public sealed class CliptonRuntime : IDisposable
 
         if (item.Formats.Contains(ClipboardFormatKind.RichText) || item.Formats.Contains(ClipboardFormatKind.Html))
         {
-            return "R";
+            return RichTextIcon.Marker;
         }
 
         return "Aa";
     }
 
-    private static string GetHistoryIconFontFamily(ClipboardSnapshot item, MaskedHistoryKind maskedKind)
+    private static string? GetHistoryIconFontFamily(ClipboardSnapshot item, MaskedHistoryKind maskedKind)
     {
+        if (maskedKind == MaskedHistoryKind.None && GetKindLabel(item) == "R")
+        {
+            return null; // Vector icon, not an icon-font glyph.
+        }
+
         return maskedKind != MaskedHistoryKind.None
             || item.Formats.Contains(ClipboardFormatKind.FileDrop)
             || item.Formats.Contains(ClipboardFormatKind.Image)
@@ -4116,7 +4387,7 @@ public sealed class CliptonRuntime : IDisposable
         }
     }
 
-    private void ClearHistoryImageFiles()
+    private void ClearHistoryImageFiles(bool requireSuccess = false)
     {
         lock (_historyImageCacheGate)
         {
@@ -4132,7 +4403,14 @@ public sealed class CliptonRuntime : IDisposable
 
         foreach (var file in Directory.EnumerateFiles(_thumbnailPath, "*.*"))
         {
-            TryDeleteFile(file);
+            if (requireSuccess)
+            {
+                File.Delete(file);
+            }
+            else
+            {
+                TryDeleteFile(file);
+            }
         }
 
     }
@@ -4265,20 +4543,23 @@ public sealed class CliptonRuntime : IDisposable
         var metadata = CreateHistoryMetadataSummary(snapshot, formats);
         var thumbnailBytes = includeThumbnail ? GetHistoryThumbnailBytes(snapshot) : null;
         var isImage = snapshot.Formats.Contains(ClipboardFormatKind.Image);
+        var glyph = snapshot.FilePaths.Count > 0 ? "\uE8E5"
+            : snapshot.Formats.Contains(ClipboardFormatKind.RichText) || snapshot.Formats.Contains(ClipboardFormatKind.Html) ? RichTextIcon.Marker
+            : "\uE8A5";
         var snippet = (snippetCatalog ?? Snippets).FindByText(plainText);
         if (snippet is not null)
         {
             maskedKind = MaskedHistoryKind.RegisteredSnippet;
-            return new HistoryItemViewModel(snapshot.Id, snippet.DisplayName, $"{Translate("RegisteredSnippetMasked")} - {metadata}", snapshot.CapturedAt, FormatCapturedAt(snapshot.CapturedAt), isImage, thumbnailBytes);
+            return new HistoryItemViewModel(snapshot.Id, snippet.DisplayName, $"{Translate("RegisteredSnippetMasked")} - {metadata}", snapshot.CapturedAt, FormatCapturedAt(snapshot.CapturedAt), isImage, thumbnailBytes, glyph);
         }
 
         if (Settings.MaskSensitiveContent && CreateMaskedPreview(plainText) is { } maskedPreview)
         {
             maskedKind = MaskedHistoryKind.Sensitive;
-            return new HistoryItemViewModel(snapshot.Id, NormalizePreviewText(maskedPreview), $"{Translate("MaskedSensitive")} - {metadata}", snapshot.CapturedAt, FormatCapturedAt(snapshot.CapturedAt), isImage, thumbnailBytes);
+            return new HistoryItemViewModel(snapshot.Id, NormalizePreviewText(maskedPreview), $"{Translate("MaskedSensitive")} - {metadata}", snapshot.CapturedAt, FormatCapturedAt(snapshot.CapturedAt), isImage, thumbnailBytes, glyph);
         }
 
-        return new HistoryItemViewModel(snapshot.Id, CreatePreviewText(snapshot, plainText), metadata, snapshot.CapturedAt, FormatCapturedAt(snapshot.CapturedAt), isImage, thumbnailBytes);
+        return new HistoryItemViewModel(snapshot.Id, CreatePreviewText(snapshot, plainText), metadata, snapshot.CapturedAt, FormatCapturedAt(snapshot.CapturedAt), isImage, thumbnailBytes, glyph);
     }
 
     private string FormatCapturedAt(DateTimeOffset capturedAt)
@@ -4437,7 +4718,7 @@ public sealed class CliptonRuntime : IDisposable
             snippet.Name,
             string.IsNullOrWhiteSpace(snippet.Folder) ? Translate("Snippets") : snippet.Folder,
             "S",
-            "Enter / E",
+            $"{Translate("Paste")} Enter / {Translate("EditSnippet")} E",
             () => PasteSnippet(snippet.Folder, snippet.Name),
             PlainTextInvoke: () => PasteSnippet(snippet.Folder, snippet.Name),
             LazyPasteOptions: () => CreateTextPasteOptions(RenderSnippetText),

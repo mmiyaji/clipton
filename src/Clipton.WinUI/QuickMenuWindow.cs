@@ -61,7 +61,10 @@ public sealed class QuickMenuWindow : Window, IQuickMenuHostWindow
     private IReadOnlyList<QuickMenuItem> _rootItems = [];
     private readonly string _title;
     private readonly Grid _host = new();
-    private readonly MenuFlyout _flyout = new();
+    private readonly MenuFlyout _flyout = new()
+    {
+        MenuFlyoutPresenterStyle = CreateRootPresenterStyle()
+    };
     private readonly QuickMenuThemePalette _palette;
     private readonly string _previewImageText;
     private readonly IReadOnlyDictionary<string, string> _previewStrings;
@@ -789,6 +792,16 @@ public sealed class QuickMenuWindow : Window, IQuickMenuHostWindow
         }
     }
 
+    private static Style CreateRootPresenterStyle()
+    {
+        // WinUI's default presenter has vertical padding but no horizontal
+        // padding. Keep the native keyboard focus frame inside a consistent
+        // inset on all four edges, including the last command.
+        var style = new Style(typeof(MenuFlyoutPresenter));
+        style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(2)));
+        return style;
+    }
+
     private void BuildFlyout()
     {
         _flyout.Items.Clear();
@@ -821,7 +834,7 @@ public sealed class QuickMenuWindow : Window, IQuickMenuHostWindow
                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                 TargetType="MenuFlyoutItem">
                 <Grid
-                    MinHeight="38"
+                    MinHeight="34"
                     Padding="12,0,12,0"
                     Background="{TemplateBinding Background}">
                     <TextBlock
@@ -1802,7 +1815,8 @@ public sealed class QuickMenuWindow : Window, IQuickMenuHostWindow
     {
         var flyout = new MenuFlyout
         {
-            Placement = FlyoutPlacementMode.RightEdgeAlignedTop
+            Placement = FlyoutPlacementMode.RightEdgeAlignedTop,
+            MenuFlyoutPresenterStyle = _flyout.MenuFlyoutPresenterStyle
         };
 
         if (HasImagePreview(item))
@@ -1833,7 +1847,7 @@ public sealed class QuickMenuWindow : Window, IQuickMenuHostWindow
                 FontFamily = new FontFamily("Segoe Fluent Icons")
             },
             Tag = new QuickMenuImagePreviewCommand(item),
-            KeyboardAcceleratorTextOverride = "Space"
+            KeyboardAcceleratorTextOverride = _showShortcutHints ? "Space" : string.Empty
         };
         TrackFocus(previewItem, previewItem.Tag);
         if (item.HasIconImage)
@@ -1868,7 +1882,7 @@ public sealed class QuickMenuWindow : Window, IQuickMenuHostWindow
         }
         else
         {
-            AutomationProperties.SetName(flyoutItem, BuildDisplayText(item));
+            AutomationProperties.SetName(flyoutItem, item.Title);
         }
         var helpText = BuildMenuItemHelpText(item, opensPasteOptions);
         if (!string.IsNullOrWhiteSpace(helpText))
@@ -1913,13 +1927,14 @@ public sealed class QuickMenuWindow : Window, IQuickMenuHostWindow
         var title = _revealMaskedItems && !string.IsNullOrWhiteSpace(item.RevealedTitle)
             ? item.RevealedTitle!
             : item.Title;
-        var text = FormatMenuText(title);
-        return string.IsNullOrEmpty(item.KeyboardShortcut) ? text : $"{text}    {item.KeyboardShortcut}";
+        return FormatMenuText(title);
     }
 
     private string BuildCommandHint(QuickMenuItem item)
     {
-        var commandHint = _showShortcutHints ? item.CommandHint : string.Empty;
+        // Visual hints are opt-in; keyboard routes and UIA accelerator attributes stay intact.
+        var commandHint = !_showShortcutHints ? string.Empty
+            : !string.IsNullOrEmpty(item.KeyboardShortcut) ? item.KeyboardShortcut : item.CommandHint;
         if (!_showCapturedAt || item.CapturedAt is not { } capturedAt)
         {
             return commandHint;
@@ -1928,13 +1943,19 @@ public sealed class QuickMenuWindow : Window, IQuickMenuHostWindow
         var capturedAtText = capturedAt.LocalDateTime.ToString("g", _culture);
         return string.IsNullOrWhiteSpace(commandHint)
             ? capturedAtText
-            : $"{commandHint}  |  {capturedAtText}";
+            : $"{commandHint}{Environment.NewLine}{capturedAtText}";
     }
 
     private string BuildPasteOptionsHint(QuickMenuItem item)
     {
         var hint = BuildCommandHint(item);
-        return string.IsNullOrWhiteSpace(hint) ? "..." : $"{hint}  ...";
+        if (string.IsNullOrWhiteSpace(hint))
+        {
+            return "…";
+        }
+
+        var split = hint.IndexOf(Environment.NewLine, StringComparison.Ordinal);
+        return split < 0 ? $"{hint}  …" : hint.Insert(split, "  …");
     }
 
     // Menu popups (submenus, paste-option flyouts) have their own XamlRoots,
@@ -2209,19 +2230,23 @@ public sealed class QuickMenuWindow : Window, IQuickMenuHostWindow
         return System.Drawing.Rectangle.FromLTRB(info.Work.Left, info.Work.Top, info.Work.Right, info.Work.Bottom);
     }
 
-    private static string FormatMenuText(string text)
+    internal static string FormatMenuText(string text)
     {
         var normalized = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        if (normalized.Length <= MaxMenuLineLength)
+        // Split only at full text-element boundaries: emoji, combining accents and
+        // surrogate pairs must not be broken by the compact preview.
+        var offsets = StringInfo.ParseCombiningCharacters(normalized);
+        if (offsets.Length <= MaxMenuLineLength)
         {
             return normalized;
         }
 
-        var line1 = normalized[..MaxMenuLineLength].TrimEnd();
-        var remaining = normalized[MaxMenuLineLength..].TrimStart();
-        var line2 = remaining.Length <= MaxMenuLineLength
+        var line1 = normalized[..offsets[MaxMenuLineLength]].TrimEnd();
+        var remaining = normalized[offsets[MaxMenuLineLength]..].TrimStart();
+        var remainingOffsets = StringInfo.ParseCombiningCharacters(remaining);
+        var line2 = remainingOffsets.Length <= MaxMenuLineLength
             ? remaining
-            : $"{remaining[..(MaxMenuLineLength - 1)].TrimEnd()}\u2026";
+            : $"{remaining[..remainingOffsets[MaxMenuLineLength - 1]].TrimEnd()}\u2026";
 
         return $"{line1}{Environment.NewLine}{line2}";
     }
@@ -2233,13 +2258,20 @@ public sealed class QuickMenuWindow : Window, IQuickMenuHostWindow
             return null;
         }
 
-        return new FontIcon
+        IconElement icon = item.IconGlyph == RichTextIcon.Marker
+            ? RichTextIcon.Create(14)
+            : new FontIcon
         {
             Glyph = item.IconGlyph,
             FontFamily = new FontFamily(item.IconFontFamily ?? "Segoe UI"),
             FontSize = item.HasIconImage ? 13 : 12,
             Opacity = item.HasIconImage ? 0.78 : 1
         };
+        if (item.KindLabel == "R" && !string.IsNullOrWhiteSpace(item.Subtitle))
+        {
+            ToolTipService.SetToolTip(icon, item.Subtitle);
+        }
+        return icon;
     }
 
     private static IconElement? CreateOptionIcon(QuickMenuPasteOption option)

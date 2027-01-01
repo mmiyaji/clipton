@@ -87,7 +87,8 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
     private readonly CultureInfo _culture;
     private readonly Grid _root = new();
     private readonly Border _menuCard = new();
-    private readonly StackPanel _itemHost = new() { Spacing = 6 };
+    private readonly StackPanel _itemHost = new() { Spacing = 0 };
+    private Button? _pasteSelectedButton;
     private readonly TextBox _searchBox = new();
     private readonly Dictionary<HeaderFilter, ToggleButton> _filterButtons = [];
     private readonly Border _previewCard = new();
@@ -106,6 +107,8 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
     private ScrollViewer? _scrollViewer;
     private Button? _backButton;
     private Button? _searchButton;
+    private readonly TextBlock _shortcutHint = new();
+    private readonly string _shortcutHintFormat;
     private int _selectedIndex;
     private int _lastStyledSelectedIndex = -1;
     private HeaderFilter _activeFilter = HeaderFilter.All;
@@ -119,7 +122,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
     private NativeMethods.Point _dragStartCursor;
     private PointInt32 _dragStartWindowPosition;
     private bool _hasAnchorPoint;
-    private bool _dismissed;
+    private readonly RichQuickMenuPresentation _presentation = new();
     private bool _preparedInactive;
     private bool _dragging;
     private bool _previewVisible;
@@ -172,12 +175,14 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         CultureInfo culture,
         bool showCapturedAt,
         bool startInSearchMode = false,
-        Func<string, CancellationToken, IReadOnlyList<QuickMenuItem>>? searchProvider = null)
+        Func<string, CancellationToken, IReadOnlyList<QuickMenuItem>>? searchProvider = null,
+        string shortcutHintFormat = "Search {0} · Paste Enter")
     {
         _title = title;
         _items = items;
         _rootItemsForSearch = items;
         _searchPlaceholder = searchPlaceholder;
+        _shortcutHintFormat = shortcutHintFormat;
         _startInSearchMode = startInSearchMode;
         _searchProvider = searchProvider;
         _palette = RichQuickMenuPalette.ForTheme(theme);
@@ -213,7 +218,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         {
             CancelSearch();
             CancelSearchDebounce();
-            _dismissed = true;
+            _presentation.Reset(isActive: false);
             _searchVersion++;
             UninstallKeyboardHook();
             ClosePreviewWindow();
@@ -232,16 +237,21 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     public string DisplayMode => "rich";
 
-    public bool IsDismissed => _dismissed;
+    public bool IsDismissed => !_presentation.IsActive;
 
     internal void MarkPreparedInactive()
     {
         _preparedInactive = true;
-        _dismissed = true;
+        _presentation.Reset(isActive: false);
     }
 
     public void FocusMenu()
     {
+        if (IsDismissed)
+        {
+            return;
+        }
+
         InstallKeyboardHook();
         PositionNearCursor(resetAnchor: true);
         if (_startInSearchMode)
@@ -265,7 +275,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         CancelSearch();
         CancelSearchDebounce();
         _preparedInactive = false;
-        _dismissed = false;
+        _presentation.Reset(isActive: true);
         _items = items;
         _rootItemsForSearch = items;
         _selectedIndex = 0;
@@ -287,7 +297,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     public void RefreshItems(IReadOnlyList<QuickMenuItem> items)
     {
-        if (_dismissed)
+        if (IsDismissed)
         {
             return;
         }
@@ -311,39 +321,44 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     public void UpdateDisplayOptions(bool showCapturedAt, bool showShortcutHints)
     {
-        _ = showShortcutHints;
+        _shortcutHint.Visibility = showShortcutHints ? Visibility.Visible : Visibility.Collapsed;
         if (_showCapturedAt == showCapturedAt)
         {
             return;
         }
 
         _showCapturedAt = showCapturedAt;
-        if (!_dismissed)
+        if (!IsDismissed)
         {
             RebuildItems();
             QueueFocusRetry();
         }
     }
 
-    public void Dismiss()
+    public void Dismiss() => TryDismiss(out _);
+
+    private bool TryDismiss(out long dismissalVersion)
     {
-        CancelSearch();
-        CancelSearchDebounce();
-        if (_dismissed)
+        if (!_presentation.TryDismiss(out dismissalVersion))
         {
-            return;
+            return false;
         }
 
-        _dismissed = true;
+        CancelSearch();
+        CancelSearchDebounce();
+        _searchVersion++;
         _searchBoxComposing = false;
         _feedbackTimer.Stop();
         HideFolderLoading();
         UninstallKeyboardHook();
+        _focusedPasteOption = null;
+        _pasteOptionsFlyout?.Hide();
+        var version = dismissalVersion;
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (!_dismissed)
+            if (!_presentation.IsCurrentDismissal(version))
             {
-                // Reopened before the cleanup ran; the new menu must survive.
+                // Reopened or closed before the cleanup ran.
                 return;
             }
 
@@ -351,6 +366,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
             _appWindow?.Hide();
             Dismissed?.Invoke(this, EventArgs.Empty);
         });
+        return true;
     }
 
     private void InitializeWindow()
@@ -362,7 +378,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         _root.KeyDown += OnKeyDown;
         _root.Loaded += (_, _) =>
         {
-            if (!_preparedInactive && !_dismissed)
+            if (!_preparedInactive && !IsDismissed)
             {
                 FocusMenuNow();
                 QueueFocusRetry();
@@ -412,15 +428,6 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         _menuCard.Padding = new Thickness(10);
         _menuCard.Child = BuildMenuPanel();
         _root.Children.Add(_menuCard);
-
-        _root.Children.Add(new Border
-        {
-            Height = 2,
-            Background = Brush(_palette.TopEdge),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Top,
-            IsHitTestVisible = false
-        });
 
         _loadingRing.Foreground = Brush(_palette.LoadingRingForeground);
         var loadingPanel = new StackPanel
@@ -537,8 +544,8 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
         var toolbar = new Grid
         {
-            Height = 42,
-            Margin = new Thickness(0, 0, 0, 8),
+            Height = 38,
+            Margin = new Thickness(0, 0, 0, 6),
             Background = new SolidColorBrush(Colors.Transparent)
         };
         toolbar.PointerPressed += OnHeaderPointerPressed;
@@ -612,9 +619,9 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         var allHistoryButton = new Button
         {
             Content = _showAllHistoryText,
-            Height = 52,
+            Height = 36,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Margin = new Thickness(0, 8, 0, 0),
+            Margin = new Thickness(0),
             Background = Brush(_palette.AllHistoryBackground),
             BorderBrush = Brush(_palette.AllHistoryBorder),
             Foreground = Brush(_palette.AllHistoryForeground)
@@ -626,8 +633,31 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
             Dismiss();
             _openHistory();
         };
-        Grid.SetRow(allHistoryButton, 3);
-        panel.Children.Add(allHistoryButton);
+        _shortcutHint.Text = string.Format(_shortcutHintFormat, _shortcuts.Search);
+        _shortcutHint.FontSize = 12;
+        _shortcutHint.Foreground = Brush(_palette.AllHistoryForeground);
+        _shortcutHint.TextWrapping = TextWrapping.Wrap;
+        _shortcutHint.Margin = new Thickness(4, 4, 4, 0);
+        var footerActions = new Grid { ColumnSpacing = 6, Margin = new Thickness(0, 6, 0, 0) };
+        footerActions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footerActions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.45, GridUnitType.Star) });
+        _pasteSelectedButton = new Button
+        {
+            Content = _pasteText,
+            Height = 36,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            IsEnabled = false
+        };
+        if (Application.Current.Resources["AccentButtonStyle"] is Style pasteStyle) _pasteSelectedButton.Style = pasteStyle;
+        AutomationProperties.SetName(_pasteSelectedButton, _pasteText);
+        AutomationProperties.SetAutomationId(_pasteSelectedButton, "RichQuickMenuPasteSelectedButton");
+        _pasteSelectedButton.Click += (_, _) => InvokeSelected();
+        footerActions.Children.Add(_pasteSelectedButton);
+        Grid.SetColumn(allHistoryButton, 1);
+        footerActions.Children.Add(allHistoryButton);
+        var footer = new StackPanel { Children = { footerActions, _shortcutHint } };
+        Grid.SetRow(footer, 3);
+        panel.Children.Add(footer);
 
         return panel;
     }
@@ -687,6 +717,11 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private void OnSearchBoxKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (IsDismissed)
+        {
+            return;
+        }
+
         // The IME owns Enter, Escape, Space, and the arrow keys while it is
         // composing or selecting a conversion candidate.
         if (_searchBoxComposing)
@@ -703,7 +738,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
             || IsDown(VirtualKey.Menu)
             || IsDown(VirtualKey.LeftWindows)
             || IsDown(VirtualKey.RightWindows);
-        if (MatchesShortcut(_shortcuts.Search, args.Key, ctrl, hasNonCtrlShortcutModifier))
+        if (ctrl && MatchesShortcut(_shortcuts.Search, args.Key, ctrl, hasNonCtrlShortcutModifier))
         {
             args.Handled = true;
             HideSearch();
@@ -753,7 +788,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
     private void ScheduleSearchUpdate()
     {
         CancelSearch();
-        if (_dismissed || _searchBox.Visibility != Visibility.Visible)
+        if (IsDismissed || _searchBox.Visibility != Visibility.Visible)
         {
             CancelSearchDebounce();
             return;
@@ -785,7 +820,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
             await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (version == _searchVersion && !_dismissed && !_searchBoxComposing)
+                if (version == _searchVersion && !IsDismissed && !_searchBoxComposing)
                 {
                     ApplySearchQuery(version);
                 }
@@ -846,7 +881,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
                 });
             }
 
-            if (version != _searchVersion || _dismissed)
+            if (version != _searchVersion || IsDismissed)
             {
                 return;
             }
@@ -1024,6 +1059,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         if (_visibleItems.Count == 0)
         {
             _selectedIndex = 0;
+            UpdatePasteButton();
             _scrollViewer?.ChangeView(null, 0, null, disableAnimation: true);
             _ = UpdatePreviewAsync(null);
             UpdateToolbarSelection();
@@ -1065,13 +1101,14 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private (FrameworkElement Host, Button Button) BuildItemCard(QuickMenuItem item, int index)
     {
+        var cardHeight = item.HasIconImage ? 68d : 54d;
         var button = new Button
         {
-            Height = 76,
-            CornerRadius = new CornerRadius(7),
-            BorderThickness = new Thickness(1),
+            Height = cardHeight,
+            CornerRadius = new CornerRadius(3),
+            BorderThickness = new Thickness(0, 0, 0, 1),
             BorderBrush = Brush(_palette.ItemBorder),
-            Background = Brush(_palette.ItemBackground),
+            Background = Brush(_palette.MenuBackground),
             Padding = new Thickness(8),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -1088,7 +1125,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
             return (button, button);
         }
 
-        var host = new Grid { Height = 76 };
+        var host = new Grid { Height = cardHeight };
         host.Children.Add(button);
         var pasteOptionsButton = CreatePasteOptionsButton(item);
         pasteOptionsButton.HorizontalAlignment = HorizontalAlignment.Right;
@@ -1102,17 +1139,20 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private UIElement BuildItemContent(QuickMenuItem item)
     {
+        var hasThumbnail = item.HasIconImage;
+        var iconWidth = hasThumbnail ? 70d : 26d;
         var grid = new Grid { ColumnSpacing = 10 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(iconWidth) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var iconFrame = new Border
         {
-            Width = 84,
-            Height = 60,
+            Width = iconWidth,
+            Height = hasThumbnail ? 50 : 26,
+            VerticalAlignment = VerticalAlignment.Center,
             CornerRadius = new CornerRadius(5),
-            Background = Brush(_palette.ItemIconBackground),
+            Background = hasThumbnail ? Brush(_palette.ItemIconBackground) : null,
             Child = CreateItemIcon(item)
         };
         grid.Children.Add(iconFrame);
@@ -1120,9 +1160,9 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         var textPanel = new StackPanel
         {
             VerticalAlignment = VerticalAlignment.Center,
-            Spacing = 4
+            Spacing = 2
         };
-        textPanel.Children.Add(Text(TrimText(item.Title, 28), 15, 0.96, Microsoft.UI.Text.FontWeights.SemiBold));
+        textPanel.Children.Add(Text(item.Title, 14, 0.96, Microsoft.UI.Text.FontWeights.Normal));
         textPanel.Children.Add(Text(CreateItemSubtitle(item), 12, 0.66));
         Grid.SetColumn(textPanel, 1);
         grid.Children.Add(textPanel);
@@ -1144,8 +1184,8 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         button.Width = 34;
         button.Height = 34;
         button.Margin = new Thickness(0);
-        button.Background = Brush(_palette.ItemBackground);
-        button.BorderBrush = Brush(_palette.ItemBackground);
+        button.Background = new SolidColorBrush(Colors.Transparent);
+        button.BorderBrush = new SolidColorBrush(Colors.Transparent);
         AutomationProperties.SetHelpText(button, _pasteOptionsHelpText);
         button.Click += (_, _) => ShowPasteOptions(item, button);
         return button;
@@ -1185,7 +1225,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private void ShowPasteOptions(QuickMenuItem item, FrameworkElement anchor, bool focusOptions = false)
     {
-        if (!item.HasPasteOptions)
+        if (IsDismissed || !item.HasPasteOptions)
         {
             return;
         }
@@ -1322,15 +1362,22 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         }
 
         var glyph = item.IsFolder && item.IconGlyph == ">" ? GetFallbackGlyph(item) : item.IconGlyph ?? GetFallbackGlyph(item);
-        return new FontIcon
+        IconElement icon = glyph == RichTextIcon.Marker
+            ? RichTextIcon.Create(17)
+            : new FontIcon
         {
             Glyph = glyph,
             FontFamily = new FontFamily(item.IconFontFamily ?? "Segoe Fluent Icons"),
-            FontSize = 27,
-            Foreground = Brush(_palette.IconForeground),
+            FontSize = 17,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
+        icon.Foreground = Brush(_palette.IconForeground);
+        if (item.KindLabel == "R" && !string.IsNullOrWhiteSpace(item.Subtitle))
+        {
+            ToolTipService.SetToolTip(icon, item.Subtitle);
+        }
+        return icon;
     }
 
     // Keyboard navigation scrolls the list, which slides other cards under a
@@ -1368,6 +1415,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         ApplyItemSelectionStyle(_lastStyledSelectedIndex, selected: false);
         ApplyItemSelectionStyle(_selectedIndex, selected: true);
         _lastStyledSelectedIndex = _selectedIndex;
+        UpdatePasteButton();
 
         if (_searchBox.Visibility != Visibility.Visible)
         {
@@ -1386,6 +1434,14 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         _ = UpdatePreviewAsync(GetSelectedItem());
     }
 
+    private void UpdatePasteButton()
+    {
+        if (_pasteSelectedButton is not null)
+        {
+            _pasteSelectedButton.IsEnabled = GetSelectedItem() is { IsEnabled: true, IsFolder: false, HasPasteOptions: true };
+        }
+    }
+
     private void ApplyItemSelectionStyle(int index, bool selected)
     {
         if (index < 0 || index >= _itemCards.Count)
@@ -1394,16 +1450,22 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         }
 
         _itemCards[index].BorderBrush = selected ? Brush(_palette.ItemSelectedBorder) : Brush(_palette.ItemBorder);
-        _itemCards[index].BorderThickness = selected ? new Thickness(2) : new Thickness(1);
-        _itemCards[index].Background = selected ? Brush(_palette.ItemSelectedBackground) : Brush(_palette.ItemBackground);
+        _itemCards[index].BorderThickness = selected ? new Thickness(1) : new Thickness(0, 0, 0, 1);
+        _itemCards[index].Background = selected ? Brush(_palette.ItemSelectedBackground) : Brush(_palette.MenuBackground);
     }
 
     private async Task UpdatePreviewAsync(QuickMenuItem? item)
     {
+        var presentationVersion = _presentation.Version;
+        if (!_presentation.CanUpdate(presentationVersion))
+        {
+            return;
+        }
+
         var requestId = Interlocked.Increment(ref _previewRequestId);
         var bytes = item?.PreviewImageBytesProvider is { } provider
             ? await Task.Run(provider) : item?.IconImageBytes;
-        if (_dismissed || requestId != _previewRequestId) return;
+        if (!_presentation.CanUpdate(presentationVersion) || requestId != _previewRequestId) return;
         if (item is null || bytes is not { Length: > 0 })
         {
             _previewCard.Visibility = Visibility.Collapsed;
@@ -1412,7 +1474,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         }
 
         var bitmap = await CreateBitmapImageAsync(bytes, decodePixelWidth: 600);
-        if (_dismissed || requestId != _previewRequestId)
+        if (!_presentation.CanUpdate(presentationVersion) || requestId != _previewRequestId)
         {
             return;
         }
@@ -1426,7 +1488,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (_searchBoxFocused && _searchBoxComposing)
+        if (IsDismissed || (_searchBoxFocused && _searchBoxComposing))
         {
             return;
         }
@@ -1621,7 +1683,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
             return NativeMethods.CallNextHookEx(s_keyboardHook, nCode, wParam, lParam);
         }
 
-        if (!IsInteractionForeground())
+        if (IsDismissed || !IsInteractionForeground())
         {
             return NativeMethods.CallNextHookEx(s_keyboardHook, nCode, wParam, lParam);
         }
@@ -1846,7 +1908,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private void InvokeItem(QuickMenuItem? item)
     {
-        if (_folderLoading || item is null || !item.IsEnabled)
+        if (IsDismissed || _folderLoading || item is null || !item.IsEnabled)
         {
             return;
         }
@@ -1865,18 +1927,29 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
     // Ctrl+V can land in the wrong window.
     private void BeginInvokeAndDismiss(Action action)
     {
-        UninstallKeyboardHook();
+        // End this presentation before hiding either window. A pending preview
+        // decode or focus retry must not show or activate them during the handoff.
+        if (!TryDismiss(out var dismissalVersion))
+        {
+            return;
+        }
+
         _previewAppWindow?.Hide();
         _appWindow?.Hide();
         _ = Task.Delay(90).ContinueWith(_ => DispatcherQueue.TryEnqueue(() =>
         {
-            action();
-            Dismiss();
+            // A newer menu can have a different paste target. Do not use it
+            // for an action selected from the old menu.
+            if (_presentation.IsCurrentDismissal(dismissalVersion))
+            {
+                action();
+            }
         }));
     }
 
     private async void OpenFolder(QuickMenuItem item)
     {
+        var presentationVersion = _presentation.Version;
         var requestId = Interlocked.Increment(ref _folderLoadRequestId);
         ShowFolderLoading(item.Title);
         IReadOnlyList<QuickMenuItem> children;
@@ -1891,12 +1964,12 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
             children = [];
         }
 
-        DispatcherQueue.TryEnqueue(() => CompleteOpenFolder(requestId, children));
+        DispatcherQueue.TryEnqueue(() => CompleteOpenFolder(presentationVersion, requestId, children));
     }
 
-    private void CompleteOpenFolder(long requestId, IReadOnlyList<QuickMenuItem> children)
+    private void CompleteOpenFolder(long presentationVersion, long requestId, IReadOnlyList<QuickMenuItem> children)
     {
-        if (_dismissed || requestId != _folderLoadRequestId)
+        if (!_presentation.CanUpdate(presentationVersion) || requestId != _folderLoadRequestId)
         {
             return;
         }
@@ -1970,12 +2043,13 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private void ClosePasteOptionsAndReturnFocus()
     {
+        var presentationVersion = _presentation.Version;
         var anchor = _pasteOptionsAnchor;
         _focusedPasteOption = null;
         _pasteOptionsFlyout?.Hide();
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (_dismissed)
+            if (!_presentation.CanUpdate(presentationVersion))
             {
                 return;
             }
@@ -1996,9 +2070,11 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private async void InvokeSelectedImageClipboardAction(bool cut)
     {
+        var presentationVersion = _presentation.Version;
         var item = GetSelectedItem();
         var action = cut ? item?.CutInvoke : item?.CopyInvoke;
-        if (action is null || !await action() || _dismissed || !ReferenceEquals(item, GetSelectedItem()))
+        if (!_presentation.CanUpdate(presentationVersion) || action is null || !await action()
+            || !_presentation.CanUpdate(presentationVersion) || !ReferenceEquals(item, GetSelectedItem()))
         {
             return;
         }
@@ -2007,7 +2083,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         if (cut)
         {
             await Task.Delay(450);
-            if (!_dismissed && ReferenceEquals(item, GetSelectedItem()))
+            if (_presentation.CanUpdate(presentationVersion) && ReferenceEquals(item, GetSelectedItem()))
             {
                 Dismiss();
             }
@@ -2077,7 +2153,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private void PositionPreviewWindow()
     {
-        if (!_previewVisible || _previewCard.Visibility != Visibility.Visible || _previewAppWindow is null || !_hasAnchorPoint)
+        if (IsDismissed || !_previewVisible || _previewCard.Visibility != Visibility.Visible || _previewAppWindow is null || !_hasAnchorPoint)
         {
             return;
         }
@@ -2114,6 +2190,11 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private void FocusMenuNow()
     {
+        if (IsDismissed)
+        {
+            return;
+        }
+
         Activate();
         BringToFront();
         if (_searchBox.Visibility == Visibility.Visible)
@@ -2128,12 +2209,13 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private void QueueFocusRetry()
     {
+        var presentationVersion = _presentation.Version;
         var requestId = Interlocked.Increment(ref _focusRequestId);
         DispatcherQueue.TryEnqueue(() =>
         {
             _ = Task.Delay(60).ContinueWith(_ => DispatcherQueue.TryEnqueue(() =>
             {
-                if (_dismissed || requestId != _focusRequestId)
+                if (!_presentation.CanUpdate(presentationVersion) || requestId != _focusRequestId)
                 {
                     return;
                 }

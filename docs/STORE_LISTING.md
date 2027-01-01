@@ -1,6 +1,6 @@
 # Microsoft Store Listing Draft
 
-Last updated: 2026-11-23
+Last updated: 2027-01-02
 
 Use this document as the source text for Partner Center Store listings.
 
@@ -12,7 +12,7 @@ Official references:
 ## Product Identity
 
 - Product name: Clipton
-- Release: 1.0.1
+- Release: 27.102.1
 - Category: Productivity
 - Target device family: PC / Windows Desktop
 - Store listing draft languages: English, Japanese
@@ -57,7 +57,7 @@ clipboard, clipboard manager, clipboard history, paste, snippets, productivity, 
 
 ### Release Notes
 
-Clipton 1.0.1 improves history search across saved items, snippet editing and narrow-window layouts. It also fixes clipboard capture, paste, backup, history locking, and snippet management reliability.
+Clipton 27.102.1 reorganizes settings, lets you record and reset keyboard shortcuts, improves quick-menu spacing and history details, and makes pause/resume and settings updates more reliable. It also includes the portable 1.0.2 improvements to history search, protected drafts, image previews, and snippet import and deletion.
 
 ## Japanese Listing
 
@@ -96,4 +96,4 @@ Clipton はプライバシーに配慮した日常作業向けに設計してい
 
 ### Release Notes
 
-Clipton 1.0.1 では、保存済みの履歴を含む検索、定型文の編集、狭い画面での表示を改善しました。クリップボードの取得・貼り付け、バックアップ、履歴ロック、定型文管理の信頼性も修正しました。
+Clipton 27.102.1 では、設定画面を整理し、キー入力によるショートカットの変更と個別の既定値復元を追加しました。クイックメニューや履歴詳細の表示、記録の停止・再開と設定保存の信頼性も改善しました。ポータブル版 1.0.2 の履歴検索、未保存の編集内容の保護、画像プレビュー、定型文の取り込み・削除の改善も含まれます。

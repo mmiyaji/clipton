@@ -70,9 +70,23 @@ dotnet publish src\Clipton.WinUI -c Release -r win-x64 -p:CliptonPortable=true -
 
 The Store package and development builds are unchanged. Third-party licenses are listed in [docs/THIRD_PARTY_NOTICES.en.md](docs/THIRD_PARTY_NOTICES.en.md) and shipped as `THIRD-PARTY-NOTICES.txt`.
 
+To create the public portable ZIP from a fresh publish directory (without debug symbols or any user data), package the exact restored runtime licenses and notices too. This helper requires PowerShell 7 (`pwsh`):
+
+```powershell
+pwsh -File .\tools\ci\package-portable.ps1 -PublishDirectory <output> -OutputZip <release-folder>\Clipton-27.102.1-win-x64-portable.zip
+```
+
+The script records package versions and hashes in `licenses/LICENSES-MANIFEST.json`, rejects unreviewed dependencies, and writes `SHA256SUMS.txt`. The Windows SDK .NET projection package contains a license URL rather than a standalone license file; its exact NuGet metadata is included. The portable archive is unsigned.
+
+## Versioning (CalVer)
+
+New stable releases use `YY.MDD.N` (JST release calendar date, no leading zeroes); e.g. `27.102.1` means January 2, 2027, first release of the day. Increment `N` for another release on the same date. The Git tag is `v27.102.1`; the MSIX, file, and assembly version is `27.102.1.0`. Keep the fourth Store version component zero, and never replace a published tag or ZIP. Numeric ordering makes all new CalVer releases newer than the historic `1.0.x` releases. The legacy tags and downloads remain unchanged.
+
+The current distribution has no separate beta update channel: Store updates are selected by Microsoft Store, and GitHub portable downloads are manual. Beta suffixes are not permitted in the stable version/Store package workflow; introduce a separate explicit channel before distributing beta builds. `tools/ci/verify-release-version.ps1` validates date, range, version parity, Store identity, previous version, and (for release builds with complete tags) tag history. `tests/ReleaseVersion.Tests.ps1` exercises leap days, numeric ordering and mismatches. See [release quality gate](docs/RELEASE_QUALITY_GATE.md).
+
 ## Store readiness
 
-The current release is `1.0.0`. The WinUI packaging project produces the Store upload bundle, and `tools\ci\verify-store-package.ps1` verifies package structure plus all seven shipped UI languages. Microsoft Store submission still requires final Partner Center metadata, clean-profile installation, and WACK validation.
+The current release candidate is `27.102.1`; the preceding GitHub release is `1.0.2`. The WinUI packaging project produces the Store upload bundle, and `tools\ci\verify-store-package.ps1` verifies package structure plus all seven shipped UI languages. Microsoft Store submission still requires final Partner Center metadata, clean-profile installation, and WACK validation.
 
 - Store preparation checklist: [docs/STORE_PREP.md](docs/STORE_PREP.md)
 - Store listing draft: [docs/STORE_LISTING.md](docs/STORE_LISTING.md)

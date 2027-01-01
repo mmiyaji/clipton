@@ -60,6 +60,17 @@ internal sealed class NativeTrayIcon : IDisposable
         previous?.Dispose();
     }
 
+    public void ShowInfo(string text)
+    {
+        if (!_added || _disposed) return;
+        var data = CreateNotifyIconData();
+        data.uFlags = NativeMethods.NifInfo;
+        data.szInfoTitle = "Clipton";
+        data.szInfo = text;
+        data.dwInfoFlags = NativeMethods.NiifInfo;
+        NativeMethods.ShellNotifyIcon(NativeMethods.NimModify, ref data);
+    }
+
     public void UpdateMenuText(string historyText, string newSnippetText, string settingsText, string exitText)
     {
         _historyText = historyText;

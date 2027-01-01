@@ -18,10 +18,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>false</ImplicitUsings>
     <AssemblyName>Clipton</AssemblyName>
-    <Version>1.0.1</Version>
-    <AssemblyVersion>1.0.1.0</AssemblyVersion>
-    <FileVersion>1.0.1.0</FileVersion>
-    <InformationalVersion>1.0.1.0</InformationalVersion>
+    <Version>27.102.1</Version>
+    <AssemblyVersion>27.102.1.0</AssemblyVersion>
+    <FileVersion>27.102.1.0</FileVersion>
+    <InformationalVersion>27.102.1.0</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <UseWinUI>true</UseWinUI>
     <DisableXamlGeneratedMain>true</DisableXamlGeneratedMain>
@@ -55,6 +55,7 @@
   <ItemGroup>
     <Content Include="Assets\Clipton.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\CliptonDark.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\BuyMeACoffee.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Clipton.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\CliptonDark.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\CliptonTray.ico" CopyToOutputDirectory="PreserveNewest" />

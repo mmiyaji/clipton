@@ -87,6 +87,44 @@ public sealed class HistoryAccessLockPrivacyTests
         Assert.Equal(HistoryAccessLockCredential.DefaultTimeoutMinutes, loadedSettings.HistoryAccessLockTimeoutMinutes);
     }
 
+    [Theory]
+    [InlineData("snippets.dat")]
+    [InlineData("settings.json")]
+    [InlineData("thumbs/fixture.png")]
+    [InlineData("history/manifest.dat")]
+    [InlineData("history.dat.legacy.bak")]
+    [InlineData("snippets.json")]
+    public void ResetKeepsPinWhenAnOwnedFileCannotBeUpdated(string blockedFile)
+    {
+        var root = CreateTestRoot();
+        using var runtime = new CliptonRuntime(root, isSafeMode: true);
+        runtime.UpsertSnippet("Test", "fixture", "test data");
+        runtime.ConfigureHistoryAccessLock("2468", timeoutMinutes: 15);
+        var path = Path.Combine(root, blockedFile);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (!File.Exists(path))
+        {
+            File.WriteAllBytes(path, [1]);
+        }
+
+        var previousHash = runtime.Settings.HistoryAccessLockPinHash;
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var error = Record.Exception(runtime.ResetHistoryAccessLockAndClearProtectedData);
+            Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+            Assert.True(runtime.IsHistoryAccessLockEnabled);
+            Assert.Equal(previousHash, runtime.Settings.HistoryAccessLockPinHash);
+            var persisted = new JsonSettingsStore(Path.Combine(root, "settings.json")).Load();
+            Assert.True(persisted.HistoryAccessLockEnabled);
+            Assert.Equal(previousHash, persisted.HistoryAccessLockPinHash);
+        }
+
+        runtime.ResetHistoryAccessLockAndClearProtectedData();
+        Assert.False(runtime.IsHistoryAccessLockEnabled);
+        Assert.Empty(runtime.Snippets.Snippets);
+        Assert.False(File.Exists(Path.Combine(root, "history.dat.legacy.bak")));
+    }
+
     [Fact]
     public void ProtectedDataOperations_RequireUnlockedHistoryAccess()
     {

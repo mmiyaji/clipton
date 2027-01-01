@@ -19,6 +19,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Verify release version contract
+        shell: pwsh
+        run: |
+          tools\ci\verify-release-version.ps1
+          tests\ReleaseVersion.Tests.ps1
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
