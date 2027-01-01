@@ -8,7 +8,9 @@ Clipton の `0.1.9` 以降の主な変更点をまとめます。
 
 ## Unreleased
 
-## 1.0.3 - 2027-01-02
+> From 2027-01-02, stable releases use JST CalVer `YY.MDD.N` (e.g. `27.102.1`), with the historical `1.0.x` tags unchanged.
+
+## 27.102.1 - 2027-01-02
 
 ### Changed
 

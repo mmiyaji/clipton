@@ -9,6 +9,18 @@ $publish = (Resolve-Path -LiteralPath $PublishDirectory).Path
 $assets = Get-Content -LiteralPath $ProjectAssets -Raw | ConvertFrom-Json -AsHashtable
 $deps = Get-Content -LiteralPath (Join-Path $publish 'Clipton.deps.json') -Raw | ConvertFrom-Json -AsHashtable
 $zipPath = [IO.Path]::GetFullPath($OutputZip)
+. (Join-Path $PSScriptRoot 'release-version.ps1')
+$release = Get-CliptonReleaseMetadata -RepositoryRoot (Join-Path $PSScriptRoot '..\..')
+$expectedName = "Clipton-$($release.Version)-win-x64-portable.zip"
+if ([IO.Path]::GetFileName($zipPath) -cne $expectedName) { throw "Portable ZIP name must be $expectedName" }
+if (!$deps.libraries.Contains("Clipton/$($release.Version)")) { throw 'Published dependency metadata does not match release version.' }
+foreach ($binaryName in @('Clipton.exe','Clipton.dll')) {
+    $binary = Join-Path $publish $binaryName
+    if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing $binaryName" }
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
+    if ($info.FileVersion -cne $release.NumericVersion -or $info.ProductVersion -cne $release.NumericVersion) { throw "$binaryName version mismatch" }
+}
+if ([Reflection.AssemblyName]::GetAssemblyName((Join-Path $publish 'Clipton.dll')).Version.ToString(4) -cne $release.NumericVersion) { throw 'Published assembly version mismatch' }
 if (Test-Path -LiteralPath $zipPath) { throw "Refusing to overwrite $zipPath" }
 $outputDir = Split-Path -Parent $zipPath
 if ($outputDir.Equals($publish,[StringComparison]::OrdinalIgnoreCase) -or $outputDir.StartsWith($publish.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) { throw "Output must be outside the publish directory" }

@@ -3313,7 +3313,7 @@ public sealed class CliptonRuntime : IDisposable
     {
         try
         {
-            return FormatPackageVersion(Windows.ApplicationModel.Package.Current.Id.Version);
+            return FormatAppDisplayVersion(FormatPackageVersion(Windows.ApplicationModel.Package.Current.Id.Version));
         }
         catch (InvalidOperationException)
         {
@@ -3323,10 +3323,30 @@ public sealed class CliptonRuntime : IDisposable
         var informationalVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         if (!string.IsNullOrWhiteSpace(informationalVersion))
         {
-            return informationalVersion;
+            return FormatAppDisplayVersion(informationalVersion);
         }
 
-        return assembly.GetName().Version?.ToString() ?? "0.0.0";
+        return FormatAppDisplayVersion(assembly.GetName().Version?.ToString() ?? "0.0.0");
+    }
+
+    internal static string FormatAppDisplayVersion(string version)
+    {
+        // Store metadata and file/assembly versions retain four components.
+        // Only the public About label elides the reserved zero revision for a
+        // valid, canonical CalVer. Preserve legacy and unknown fallback text.
+        if (Version.TryParse(version, out var parsed) && parsed.Revision == 0 &&
+            parsed.Major is >= 27 and <= 99 && parsed.Build is >= 1 and <= 65535 &&
+            string.Equals(parsed.ToString(4), version, StringComparison.Ordinal))
+        {
+            var month = parsed.Minor / 100;
+            var day = parsed.Minor % 100;
+            if (month is >= 1 and <= 12 && day >= 1 &&
+                day <= DateTime.DaysInMonth(2000 + parsed.Major, month))
+            {
+                return parsed.ToString(3);
+            }
+        }
+        return version;
     }
 
     private static string GetPackageStatus()

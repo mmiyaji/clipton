@@ -1,8 +1,12 @@
-# Clipton 1.0.3 release quality gate
+# Clipton 27.102.1 release quality gate
 
 This is a release candidate check, not authorization to upload or publish.
 
 ## Package and automated checks
+
+- Use the JST calendar version `YY.MDD.N`, no leading zeroes, with `YY.MDD.N.0` numeric for MSIX and assembly/file versions. Same-day releases increment N. The current stable release lane does not accept beta suffixes.
+- Before tagging, fetch all tags and run `pwsh -File tools/ci/verify-release-version.ps1 -CheckTagHistory`. The tag-build workflow additionally verifies the exact `vYY.MDD.N` tag. The manual Store-publish workflow must also be dispatched from the exact stable tag, not a branch. Historical SemVer tags remain intact; never move/overwrite a published tag or asset.
+- Run `pwsh -File tests/ReleaseVersion.Tests.ps1` (no separate Pester installation needed).
 
 - Build the x64 Store upload package with the packaging project. Run `tools/ci/verify-store-package.ps1` on the exact artifact. The app identity, publisher and version must match the manifest; the bundle must carry the x64 executable, the seven supported languages, only `runFullTrust`, and `CliptonStartup` disabled by default.
 - Run `dotnet test Clipton.slnx -c Release` and retain the separate Core, WPF and WinUI counts.

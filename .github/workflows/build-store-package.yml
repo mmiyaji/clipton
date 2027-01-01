@@ -14,6 +14,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify release version and tag
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            tools\ci\verify-release-version.ps1 -ExpectedTag $env:GITHUB_REF_NAME -CheckTagHistory
+          } else {
+            tools\ci\verify-release-version.ps1 -CheckTagHistory
+          }
+          tests\ReleaseVersion.Tests.ps1
 
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2

@@ -17,6 +17,17 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify exact release tag before Store publication
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -ne 'tag') {
+            throw 'Select the exact stable release tag (vYY.MDD.N), not a branch, for Store publication.'
+          }
+          tools\ci\verify-release-version.ps1 -ExpectedTag $env:GITHUB_REF_NAME -CheckTagHistory
+          tests\ReleaseVersion.Tests.ps1
 
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2

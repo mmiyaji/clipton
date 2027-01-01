@@ -5,6 +5,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'release-version.ps1')
+$null = Get-CliptonReleaseMetadata -RepositoryRoot (Join-Path $PSScriptRoot '..\..')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $manifestPath = Join-Path $PSScriptRoot '..\..\packaging\Clipton.Package\Package.appxmanifest'
