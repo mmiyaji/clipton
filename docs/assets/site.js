@@ -31,12 +31,12 @@
     document.querySelectorAll('[data-i18n]').forEach(function (element) { localize(element, lang); });
     document.querySelectorAll('img[data-shot]').forEach(function (image) {
       if (image._jaAlt === undefined) image._jaAlt = image.alt;
-      image.src = 'images/site/' + image.getAttribute('data-shot') + '-' + lang + '.png';
+      image.src = 'images/site/' + image.getAttribute('data-shot') + '-' + lang + '.png?v=27.102.1';
       image.alt = caption(image.getAttribute('data-shot'), lang, image._jaAlt);
     });
     document.querySelectorAll('a[data-shot]').forEach(function (link) {
       if (link._jaCaption === undefined) link._jaCaption = link.getAttribute('data-description') || '';
-      link.href = 'images/site/' + link.getAttribute('data-shot') + '-' + lang + '.png';
+      link.href = 'images/site/' + link.getAttribute('data-shot') + '-' + lang + '.png?v=27.102.1';
       link.setAttribute('data-description', caption(link.getAttribute('data-shot'), lang, link._jaCaption));
     });
     document.querySelectorAll('img[data-badge]').forEach(function (image) {
