@@ -57,7 +57,10 @@ clipboard, clipboard manager, clipboard history, paste, snippets, productivity, 
 
 ### Release Notes
 
-Clipton 27.102.1 reorganizes settings, lets you record and reset keyboard shortcuts, improves quick-menu spacing and history details, and makes pause/resume and settings updates more reliable. It also includes the portable 1.0.2 improvements to history search, protected drafts, image previews, and snippet import and deletion.
+• Redesigned Settings and the quick menu.
+• Customize keyboard shortcuts and reset them individually.
+• Improved history search, previews, and snippet management.
+• Improved reliability when pausing, resuming, and saving settings.
 
 ## Japanese Listing
 
@@ -96,4 +99,7 @@ Clipton はプライバシーに配慮した日常作業向けに設計してい
 
 ### Release Notes
 
-Clipton 27.102.1 では、設定画面を整理し、キー入力によるショートカットの変更と個別の既定値復元を追加しました。クイックメニューや履歴詳細の表示、記録の停止・再開と設定保存の信頼性も改善しました。ポータブル版 1.0.2 の履歴検索、未保存の編集内容の保護、画像プレビュー、定型文の取り込み・削除の改善も含まれます。
+・設定画面とクイックメニューのデザインを見直しました。
+・ショートカットキーを入力して変更し、個別に既定値に戻せるようになりました。
+・履歴の検索・プレビュー、定型文の管理を改善しました。
+・記録の一時停止・再開や設定保存の安定性を向上しました。
