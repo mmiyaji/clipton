@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Security.Cryptography;
 
 namespace Clipton.Core;
 
@@ -106,12 +107,72 @@ public sealed class JsonSettingsStore
         try
         {
             File.WriteAllText(tempPath, JsonSerializer.Serialize(settings, Options));
-            File.Move(tempPath, _path, overwrite: true);
+            ReplaceSettingsFile(tempPath, _path, static (source, destination, overwrite) => File.Move(source, destination, overwrite));
         }
         finally
         {
             TryDeleteTemporaryFile(tempPath);
         }
+    }
+
+    // Windows can briefly deny the rename while a scanner or reader has the
+    // destination open. Keep atomic publication and bound the extra UI wait
+    // to 105 ms; real locks/permissions still surface the original exception.
+    private static readonly int[] ReplaceRetryMilliseconds = [15, 30, 60];
+
+    private static void ReplaceSettingsFile(string staged, string destination, Action<string, string, bool> move)
+    {
+        // An unreadable stamp must not make a previously valid atomic rename
+        // fail. Retain the original first attempt; only retry when both paths
+        // can be checked against their pre-attempt generations.
+        bool destinationKnown = TryReadFileStamp(destination, out var expectedDestination);
+        bool stageKnown = TryReadFileStamp(staged, out var expectedStage);
+        bool canRetry = destinationKnown && stageKnown && expectedStage is not null;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                // Preserve the original overwrite semantics on the first attempt.
+                // When retrying a formerly absent target, never overwrite a new one.
+                move(staged, destination, attempt == 0 || expectedDestination is not null);
+                return;
+            }
+            catch (Exception ex) when (canRetry && attempt < ReplaceRetryMilliseconds.Length && IsTransientReplaceFailure(ex))
+            {
+                Thread.Sleep(ReplaceRetryMilliseconds[attempt]);
+                // Best-effort generation check, not an atomic compare-and-swap.
+                // Abort if a competing modification is observed or cannot be
+                // ruled out; rethrow the original move error in either case.
+                if (!TryReadFileStamp(destination, out var currentDestination) || currentDestination != expectedDestination ||
+                    !TryReadFileStamp(staged, out var currentStage) || currentStage != expectedStage)
+                    throw;
+            }
+        }
+    }
+
+    private static bool IsTransientReplaceFailure(Exception ex) =>
+        (ex is IOException or UnauthorizedAccessException) && ex.HResult is
+            unchecked((int)0x80070005) or // ERROR_ACCESS_DENIED (Windows also reports this for a rename blocked by a reader)
+            unchecked((int)0x80070020) or // ERROR_SHARING_VIOLATION
+            unchecked((int)0x80070021);   // ERROR_LOCK_VIOLATION
+
+    private sealed record FileStamp(long Length, DateTime CreationUtc, DateTime LastWriteUtc, string Sha256);
+
+    private static bool TryReadFileStamp(string path, out FileStamp? stamp)
+    {
+        try
+        {
+            using var input = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            var info = new FileInfo(path);
+            stamp = new FileStamp(input.Length, info.CreationTimeUtc, info.LastWriteTimeUtc,
+                Convert.ToHexString(SHA256.HashData(input)));
+            return true;
+        }
+        catch (FileNotFoundException) { stamp = null; return true; }
+        catch (DirectoryNotFoundException) { stamp = null; return true; }
+        catch (IOException) { stamp = null; return false; }
+        catch (UnauthorizedAccessException) { stamp = null; return false; }
     }
 
     private static void NormalizeCollections(CliptonSettings settings)
@@ -224,30 +285,7 @@ public sealed class JsonSettingsStore
     private static void NormalizeQuickMenuShortcuts(CliptonSettings settings)
     {
         settings.QuickMenuShortcuts ??= new QuickMenuShortcutSettings();
-
-        var shortcuts = settings.QuickMenuShortcuts;
-        shortcuts.Search = NormalizeShortcut(
-            shortcuts.Search,
-            QuickMenuShortcutSettings.DefaultSearch,
-            ["Ctrl+S", "Ctrl+F", "S", "F"]);
-        shortcuts.PastePlainText = NormalizeShortcut(
-            shortcuts.PastePlainText,
-            QuickMenuShortcutSettings.DefaultPastePlainText,
-            ["T", "P", "Ctrl+T", "Ctrl+P"]);
-        shortcuts.ToggleMaskReveal = NormalizeShortcut(
-            shortcuts.ToggleMaskReveal,
-            QuickMenuShortcutSettings.DefaultToggleMaskReveal,
-            ["Ctrl+M"]);
-        shortcuts.ToggleCapturedAt = NormalizeShortcut(
-            shortcuts.ToggleCapturedAt,
-            QuickMenuShortcutSettings.DefaultToggleCapturedAt,
-            ["Ctrl+D", "D"]);
-
-        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        shortcuts.Search = UniqueShortcut(shortcuts.Search, QuickMenuShortcutSettings.DefaultSearch, used);
-        shortcuts.PastePlainText = UniqueShortcut(shortcuts.PastePlainText, QuickMenuShortcutSettings.DefaultPastePlainText, used);
-        shortcuts.ToggleMaskReveal = UniqueShortcut(shortcuts.ToggleMaskReveal, QuickMenuShortcutSettings.DefaultToggleMaskReveal, used);
-        shortcuts.ToggleCapturedAt = UniqueShortcut(shortcuts.ToggleCapturedAt, QuickMenuShortcutSettings.DefaultToggleCapturedAt, used);
+        QuickMenuShortcutPolicy.Normalize(settings.QuickMenuShortcuts);
     }
 
     private static void NormalizeQuickMenuPasteOptions(CliptonSettings settings)
@@ -255,54 +293,6 @@ public sealed class JsonSettingsStore
         settings.QuickMenuPasteOptions ??= new QuickMenuPasteOptionSettings();
         settings.QuickMenuPasteOptions.DisabledOptionIds =
             QuickMenuPasteOptionSettings.NormalizeDisabledOptionIds(settings.QuickMenuPasteOptions.DisabledOptionIds);
-    }
-
-    private static string NormalizeShortcut(string? value, string fallback, IReadOnlyCollection<string> allowed)
-    {
-        var normalized = NormalizeShortcutText(value);
-        return allowed.Contains(normalized, StringComparer.OrdinalIgnoreCase)
-            ? allowed.First(item => string.Equals(item, normalized, StringComparison.OrdinalIgnoreCase))
-            : fallback;
-    }
-
-    private static string NormalizeShortcutText(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return string.Empty;
-        }
-
-        var parts = value.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0)
-        {
-            return string.Empty;
-        }
-
-        if (parts.Take(parts.Length - 1).Any(part => !part.Equals("Ctrl", StringComparison.OrdinalIgnoreCase)
-            && !part.Equals("Control", StringComparison.OrdinalIgnoreCase)))
-        {
-            return string.Empty;
-        }
-
-        var control = parts.Take(parts.Length - 1).Any(part => part.Equals("Ctrl", StringComparison.OrdinalIgnoreCase)
-            || part.Equals("Control", StringComparison.OrdinalIgnoreCase));
-        var key = parts[^1].ToUpperInvariant();
-        return control ? $"Ctrl+{key}" : key;
-    }
-
-    private static string UniqueShortcut(string shortcut, string fallback, HashSet<string> used)
-    {
-        if (used.Add(shortcut))
-        {
-            return shortcut;
-        }
-
-        if (used.Add(fallback))
-        {
-            return fallback;
-        }
-
-        return shortcut;
     }
 
 }

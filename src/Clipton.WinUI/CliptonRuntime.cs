@@ -82,6 +82,7 @@ public sealed class CliptonRuntime : IDisposable
     private int _loadedPersistedHistoryCount;
     private readonly HashSet<string> _loadedPersistedHistoryIds = new(StringComparer.Ordinal);
     private HotkeyMessageWindow? _messageWindow;
+    private Action<string>? _shortcutCapture;
     private NativeTrayIcon? _notifyIcon;
     private StoreUpdateMonitor? _storeUpdateMonitor;
     private Window? _lifetimeWindow;
@@ -367,6 +368,54 @@ public sealed class CliptonRuntime : IDisposable
         {
             _mainWindow = null;
         }
+    }
+
+    // History management copies to the clipboard without sending an input/paste command.
+    // The captured access version is checked immediately before the worker publishes.
+    internal async Task<bool> CopyHistoryItemAsync(string id, Func<ClipboardSnapshot, bool>? publish = null)
+    {
+        var version = ProtectedAccessVersion;
+        if (Volatile.Read(ref _disposeState) != 0 || !CanUseProtectedData(version))
+            return false;
+        try
+        {
+            if (FindHistoryItem(id) is not { } item)
+                return false;
+            var copied = await _captureWorker.InvokeAsync(() =>
+                Volatile.Read(ref _disposeState) == 0 && CanUseProtectedData(version)
+                && (publish ?? (snapshot => ClipboardBridge.Put(snapshot, asPlainText: false)))(item));
+            return copied && CanUseProtectedData(version) && Volatile.Read(ref _disposeState) == 0;
+        }
+        catch (Exception exception)
+        {
+            AppDiagnostics.Log(exception, "Copy selected history item");
+            return false;
+        }
+    }
+
+    // The detail pane must not expose a registered snippet or protected string
+    // which the corresponding list row intentionally masks.
+    internal string GetHistoryDetailDisplayText(ClipboardSnapshot snapshot, string fallback)
+    {
+        if (RequiresHistoryAccessUnlock)
+            return string.Empty;
+        var plainText = ClipboardBridge.GetPlainText(snapshot);
+        if (Snippets.FindByText(plainText) is not null
+            || (Settings.MaskSensitiveContent && CreateMaskedPreview(plainText) is not null))
+            return fallback;
+        // Do not feed multi-megabyte text into WinUI's TextBox layout. Copy
+        // always uses the original snapshot, not this bounded visual preview.
+        const int maximumPreviewLength = 65536;
+        if (!string.IsNullOrWhiteSpace(plainText))
+        {
+            if (plainText.Length <= maximumPreviewLength) return plainText;
+            var length = char.IsHighSurrogate(plainText[maximumPreviewLength - 1])
+                ? maximumPreviewLength - 1 : maximumPreviewLength;
+            return plainText[..length] + "\u2026";
+        }
+        if (snapshot.FilePaths.Count > 0)
+            return string.Join(Environment.NewLine, snapshot.FilePaths.Select(Path.GetFileName));
+        return fallback;
     }
 
     public void PasteHistoryItem(string id, bool asPlainText)
@@ -1125,40 +1174,35 @@ public sealed class CliptonRuntime : IDisposable
         SaveSettings();
     }
 
-    public void SetQuickMenuShortcut(string action, string shortcut)
-    {
-        Settings.QuickMenuShortcuts ??= new QuickMenuShortcutSettings();
-        switch (action)
-        {
-            case nameof(QuickMenuShortcutSettings.Search):
-                Settings.QuickMenuShortcuts.Search = NormalizeQuickMenuShortcut(
-                    shortcut,
-                    QuickMenuShortcutSettings.DefaultSearch,
-                    ["Ctrl+S", "Ctrl+F", "S", "F"]);
-                break;
-            case nameof(QuickMenuShortcutSettings.PastePlainText):
-                Settings.QuickMenuShortcuts.PastePlainText = NormalizeQuickMenuShortcut(
-                    shortcut,
-                    QuickMenuShortcutSettings.DefaultPastePlainText,
-                    ["T", "P", "Ctrl+T", "Ctrl+P"]);
-                break;
-            case nameof(QuickMenuShortcutSettings.ToggleMaskReveal):
-                Settings.QuickMenuShortcuts.ToggleMaskReveal = NormalizeQuickMenuShortcut(
-                    shortcut,
-                    QuickMenuShortcutSettings.DefaultToggleMaskReveal,
-                    ["Ctrl+M"]);
-                break;
-            case nameof(QuickMenuShortcutSettings.ToggleCapturedAt):
-                Settings.QuickMenuShortcuts.ToggleCapturedAt = NormalizeQuickMenuShortcut(
-                    shortcut,
-                    QuickMenuShortcutSettings.DefaultToggleCapturedAt,
-                    ["Ctrl+D", "D"]);
-                break;
-            default:
-                return;
-        }
+    public ShortcutInputResult ResetQuickMenuShortcut(string action) =>
+        SetQuickMenuShortcut(action, QuickMenuShortcutPolicy.DefaultFor(action));
 
-        SaveSettings();
+    public ShortcutInputResult SetQuickMenuShortcut(string action, string shortcut)
+    {
+        var previous = Settings.QuickMenuShortcuts ?? new QuickMenuShortcutSettings();
+        var candidate = new QuickMenuShortcutSettings
+        {
+            Search = previous.Search,
+            PastePlainText = previous.PastePlainText,
+            ToggleMaskReveal = previous.ToggleMaskReveal,
+            ToggleCapturedAt = previous.ToggleCapturedAt
+        };
+        var result = QuickMenuShortcutPolicy.Change(candidate, action, shortcut, Settings.Hotkey);
+        if (result != ShortcutInputResult.Valid) return result;
+        Settings.QuickMenuShortcuts = candidate;
+        try
+        {
+            SaveSettings();
+        }
+        catch (Exception ex)
+        {
+            Settings.QuickMenuShortcuts = previous;
+            AppDiagnostics.Log(ex, "Save quick menu shortcut");
+            return ShortcutInputResult.SaveFailed;
+        }
+        InvalidateCachedQuickMenus();
+        ScheduleQuickMenuWarmup();
+        return ShortcutInputResult.Valid;
     }
 
     public void RemoveHistoryItem(string id)
@@ -1673,24 +1717,48 @@ public sealed class CliptonRuntime : IDisposable
         _mainWindow?.RefreshItems();
     }
 
-    public bool SetHotkey(string hotkey)
+    private bool _hotkeyNeedsSave;
+
+    internal bool HotkeyNeedsSave => _hotkeyNeedsSave;
+
+    public bool SetHotkey(string hotkey) => ApplyHotkey(hotkey) == ShortcutInputResult.Valid;
+
+    public ShortcutInputResult ApplyHotkey(string hotkey) =>
+        ApplyHotkey(hotkey, gesture => _messageWindow?.Register(gesture) == true);
+
+    // Injectable native call allows persistence/rollback tests without
+    // registering global keys or starting a clipboard listener.
+    internal ShortcutInputResult ApplyHotkey(string hotkey, Func<HotkeyGesture, bool> register)
     {
-        if (!HotkeyGesture.TryParse(hotkey, out var gesture))
-        {
-            return false;
-        }
-
+        if (!HotkeyGesture.TryParse(hotkey, out var gesture)) return ShortcutInputResult.Invalid;
         var previousHotkey = Settings.Hotkey;
+        var same = string.Equals(previousHotkey, gesture.ToString(), StringComparison.OrdinalIgnoreCase);
+        if (!same && (!gesture.IsAvailableForNewAssignment()
+            || QuickMenuShortcutPolicy.ConflictsWithGlobal(Settings.QuickMenuShortcuts, gesture.ToString())))
+            return ShortcutInputResult.Invalid;
+        if (same && !_hotkeyNeedsSave) return ShortcutInputResult.Valid;
+        if (!same && !register(gesture)) return ShortcutInputResult.Conflict;
         Settings.Hotkey = gesture.ToString();
-        if (!RegisterHotkey())
+        try
         {
-            Settings.Hotkey = previousHotkey;
-            RegisterHotkey();
-            return false;
+            SaveSettings();
+            _hotkeyNeedsSave = false;
+            return ShortcutInputResult.Valid;
         }
-
-        SaveSettings();
-        return true;
+        catch (Exception ex)
+        {
+            AppDiagnostics.Log(ex, "Save global shortcut");
+            if (!same && HotkeyGesture.TryParse(previousHotkey, out var previousGesture) && register(previousGesture))
+            {
+                Settings.Hotkey = previousHotkey;
+                return _hotkeyNeedsSave ? ShortcutInputResult.RecoveryFailed : ShortcutInputResult.SaveFailed;
+            }
+            // The new binding remains authoritative if Windows would not
+            // restore the previous one. Show the real active shortcut and
+            // explicitly warn that it was not persisted; retry is supported.
+            _hotkeyNeedsSave = true;
+            return ShortcutInputResult.RecoveryFailed;
+        }
     }
 
     public bool ResetHotkey()
@@ -1698,15 +1766,13 @@ public sealed class CliptonRuntime : IDisposable
         return SetHotkey(HotkeyGesture.Default.ToString());
     }
 
-    public void SuspendHotkey()
-    {
-        _messageWindow?.Unregister();
-    }
+    // Suppress activation during capture without releasing the registered key
+    // (another app could claim it while the dialog is open). Its own WM_HOTKEY
+    // is routed back into the capture field, not into the clipboard menu.
+    public void BeginShortcutCapture(Action<string> onRegisteredHotkey) =>
+        Volatile.Write(ref _shortcutCapture, onRegisteredHotkey);
 
-    public void RestoreHotkey()
-    {
-        RegisterHotkey();
-    }
+    public void EndShortcutCapture() => Volatile.Write(ref _shortcutCapture, null);
 
     public void SetLocale(string locale)
     {
@@ -2057,6 +2123,15 @@ public sealed class CliptonRuntime : IDisposable
 
     private void ShowQuickMenuOnUiThread(IntPtr pasteTargetWindow)
     {
+        if (Volatile.Read(ref _shortcutCapture) is { } capture)
+        {
+            _dispatcherQueue?.TryEnqueue(() =>
+            {
+                if (ReferenceEquals(Volatile.Read(ref _shortcutCapture), capture))
+                    capture(Settings.Hotkey);
+            });
+            return;
+        }
         var now = Environment.TickCount64;
         if (now - Volatile.Read(ref _lastQuickMenuRequestTick) < QuickMenuHotkeyDebounceMilliseconds)
         {
@@ -2080,7 +2155,9 @@ public sealed class CliptonRuntime : IDisposable
             try
             {
                 Volatile.Write(ref _lastQuickMenuRequestTick, Environment.TickCount64);
-                if (await EnsureHistoryAccessUnlockedAsync(keepUnlockWindowVisible: false))
+                if (Volatile.Read(ref _shortcutCapture) is null
+                    && await EnsureHistoryAccessUnlockedAsync(keepUnlockWindowVisible: false)
+                    && Volatile.Read(ref _shortcutCapture) is null)
                 {
                     ShowQuickMenu();
                 }
@@ -3116,32 +3193,6 @@ public sealed class CliptonRuntime : IDisposable
         return folders;
     }
 
-    private static string NormalizeQuickMenuShortcut(string? shortcut, string fallback, IReadOnlyCollection<string> allowed)
-    {
-        if (string.IsNullOrWhiteSpace(shortcut))
-        {
-            return fallback;
-        }
-
-        var parts = shortcut.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0)
-        {
-            return fallback;
-        }
-
-        if (parts.Take(parts.Length - 1).Any(part => !part.Equals("Ctrl", StringComparison.OrdinalIgnoreCase)
-            && !part.Equals("Control", StringComparison.OrdinalIgnoreCase)))
-        {
-            return fallback;
-        }
-
-        var control = parts.Take(parts.Length - 1).Any(part => part.Equals("Ctrl", StringComparison.OrdinalIgnoreCase)
-            || part.Equals("Control", StringComparison.OrdinalIgnoreCase));
-        var key = parts[^1].ToUpperInvariant();
-        var normalized = control ? $"Ctrl+{key}" : key;
-        return allowed.FirstOrDefault(item => item.Equals(normalized, StringComparison.OrdinalIgnoreCase)) ?? fallback;
-    }
-
     private static string ResolveLocale(string locale)
     {
         return LocalizationCatalog.ResolveLocale(locale);
@@ -3937,7 +3988,23 @@ public sealed class CliptonRuntime : IDisposable
             SearchText: $"{plainText} {header} {display.FormatSummary} {GetKindLabel(item)}");
     }
 
-    private static string LimitMenuText(string text) => text.Length <= 512 ? text : text[..512] + "…";
+    internal static string LimitMenuText(string text)
+    {
+        const int limit = 512;
+        if (text.Length <= limit) return text;
+        var end = 0;
+        // Retain the existing UTF-16 budget without cutting a surrogate pair,
+        // combining sequence, or ZWJ emoji. No allocation proportional to text size.
+        var e = StringInfo.GetTextElementEnumerator(text);
+        while (e.MoveNext())
+        {
+            var next = e.ElementIndex;
+            if (next > limit) break;
+            end = next;
+        }
+
+        return text[..end] + "…";
+    }
 
     internal async Task<bool> CopyOrCutImageHistoryItemAsync(string id, bool cut, Func<byte[], bool>? writeImage = null)
     {
@@ -4034,14 +4101,19 @@ public sealed class CliptonRuntime : IDisposable
 
         if (item.Formats.Contains(ClipboardFormatKind.RichText) || item.Formats.Contains(ClipboardFormatKind.Html))
         {
-            return "R";
+            return RichTextIcon.Marker;
         }
 
         return "Aa";
     }
 
-    private static string GetHistoryIconFontFamily(ClipboardSnapshot item, MaskedHistoryKind maskedKind)
+    private static string? GetHistoryIconFontFamily(ClipboardSnapshot item, MaskedHistoryKind maskedKind)
     {
+        if (maskedKind == MaskedHistoryKind.None && GetKindLabel(item) == "R")
+        {
+            return null; // Vector icon, not an icon-font glyph.
+        }
+
         return maskedKind != MaskedHistoryKind.None
             || item.Formats.Contains(ClipboardFormatKind.FileDrop)
             || item.Formats.Contains(ClipboardFormatKind.Image)
@@ -4363,20 +4435,23 @@ public sealed class CliptonRuntime : IDisposable
         var metadata = CreateHistoryMetadataSummary(snapshot, formats);
         var thumbnailBytes = includeThumbnail ? GetHistoryThumbnailBytes(snapshot) : null;
         var isImage = snapshot.Formats.Contains(ClipboardFormatKind.Image);
+        var glyph = snapshot.FilePaths.Count > 0 ? "\uE8E5"
+            : snapshot.Formats.Contains(ClipboardFormatKind.RichText) || snapshot.Formats.Contains(ClipboardFormatKind.Html) ? RichTextIcon.Marker
+            : "\uE8A5";
         var snippet = (snippetCatalog ?? Snippets).FindByText(plainText);
         if (snippet is not null)
         {
             maskedKind = MaskedHistoryKind.RegisteredSnippet;
-            return new HistoryItemViewModel(snapshot.Id, snippet.DisplayName, $"{Translate("RegisteredSnippetMasked")} - {metadata}", snapshot.CapturedAt, FormatCapturedAt(snapshot.CapturedAt), isImage, thumbnailBytes);
+            return new HistoryItemViewModel(snapshot.Id, snippet.DisplayName, $"{Translate("RegisteredSnippetMasked")} - {metadata}", snapshot.CapturedAt, FormatCapturedAt(snapshot.CapturedAt), isImage, thumbnailBytes, glyph);
         }
 
         if (Settings.MaskSensitiveContent && CreateMaskedPreview(plainText) is { } maskedPreview)
         {
             maskedKind = MaskedHistoryKind.Sensitive;
-            return new HistoryItemViewModel(snapshot.Id, NormalizePreviewText(maskedPreview), $"{Translate("MaskedSensitive")} - {metadata}", snapshot.CapturedAt, FormatCapturedAt(snapshot.CapturedAt), isImage, thumbnailBytes);
+            return new HistoryItemViewModel(snapshot.Id, NormalizePreviewText(maskedPreview), $"{Translate("MaskedSensitive")} - {metadata}", snapshot.CapturedAt, FormatCapturedAt(snapshot.CapturedAt), isImage, thumbnailBytes, glyph);
         }
 
-        return new HistoryItemViewModel(snapshot.Id, CreatePreviewText(snapshot, plainText), metadata, snapshot.CapturedAt, FormatCapturedAt(snapshot.CapturedAt), isImage, thumbnailBytes);
+        return new HistoryItemViewModel(snapshot.Id, CreatePreviewText(snapshot, plainText), metadata, snapshot.CapturedAt, FormatCapturedAt(snapshot.CapturedAt), isImage, thumbnailBytes, glyph);
     }
 
     private string FormatCapturedAt(DateTimeOffset capturedAt)

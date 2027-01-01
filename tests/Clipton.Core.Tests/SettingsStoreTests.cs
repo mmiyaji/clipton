@@ -5,6 +5,139 @@ namespace Clipton.Core.Tests;
 public sealed class SettingsStoreTests
 {
     [Fact]
+    public void AtomicSettingsReplaceRetriesRealReaderLockAndKeepsExactStagedContent()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "clipton-settings-retry-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var dest = Path.Combine(root,"settings.json"); var stage = Path.Combine(root,"stage.tmp");
+        File.WriteAllText(dest,"original"); File.WriteAllText(stage,"new settings");
+        using var reader = File.Open(dest,FileMode.Open,FileAccess.Read,FileShare.Read);
+        int attempts = 0;
+        int? hresult = null;
+        ReplaceSettingsFile(stage,dest,(from,to,overwrite)=>{
+            attempts++;
+            try { File.Move(from,to,overwrite); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                hresult=ex.HResult; reader.Dispose(); throw;
+            }
+        });
+        Assert.True(hresult is unchecked((int)0x80070005) or unchecked((int)0x80070020) or unchecked((int)0x80070021));
+        Assert.Equal(2,attempts);
+        Assert.Equal("new settings",File.ReadAllText(dest));
+        Assert.False(File.Exists(stage));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AtomicSettingsReplaceNeverOverwritesCompetingGeneration(bool changeStage)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "clipton-settings-retry-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var dest = Path.Combine(root,"settings.json"); var stage = Path.Combine(root,"stage.tmp");
+        File.WriteAllText(dest,"original"); File.WriteAllText(stage,"new settings");
+        using var reader = File.Open(dest,FileMode.Open,FileAccess.Read,FileShare.Read);
+        int attempts=0;
+        var failure = Assert.ThrowsAny<Exception>(()=>ReplaceSettingsFile(stage,dest,(from,to,overwrite)=>{
+            attempts++;
+            try { File.Move(from,to,overwrite); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                reader.Dispose();File.WriteAllText(changeStage?stage:dest,"another writer");throw;
+            }
+        }));
+        Assert.True(failure is IOException or UnauthorizedAccessException);
+        Assert.True(failure.HResult is unchecked((int)0x80070005) or unchecked((int)0x80070020) or unchecked((int)0x80070021));
+        Assert.Equal(1,attempts);
+        Assert.Equal(changeStage?"original":"another writer",File.ReadAllText(dest));
+        Assert.Equal(changeStage?"another writer":"new settings",File.ReadAllText(stage));
+    }
+
+    [Fact]
+    public void LockedSettingsSaveFailsWithoutChangingExistingFileOrLeavingStaging()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "clipton-settings-retry-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var dest = Path.Combine(root,"settings.json");
+        var store = new JsonSettingsStore(dest);
+        store.Save(new CliptonSettings{Locale="en"});
+        var original=File.ReadAllBytes(dest);
+        using var reader=File.Open(dest,FileMode.Open,FileAccess.Read,FileShare.Read);
+        var failure = Assert.ThrowsAny<Exception>(()=>store.Save(new CliptonSettings{Locale="ja"}));
+        Assert.True(failure is IOException or UnauthorizedAccessException);
+        Assert.True(failure.HResult is unchecked((int)0x80070005) or unchecked((int)0x80070020) or unchecked((int)0x80070021));
+        Assert.Equal(original,File.ReadAllBytes(dest));
+        Assert.Empty(Directory.GetFiles(root,"*.tmp"));
+    }
+
+    [Fact]
+    public void UnreadableInitialStampStillAttemptsOriginalOverwriteOnce()
+    {
+        var root=Path.Combine(Path.GetTempPath(),"clipton-settings-retry-tests",Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var dest=Path.Combine(root,"settings.json"); var stage=Path.Combine(root,"stage.tmp");
+        File.WriteAllText(dest,"original");File.WriteAllText(stage,"new settings");
+        using var reader=File.Open(dest,FileMode.Open,FileAccess.Read,FileShare.Delete);
+        // A real handle denying read shares prevents fingerprinting. The
+        // original move must still be attempted; if blocked, preserve its error.
+        Assert.ThrowsAny<IOException>(()=>File.ReadAllText(dest));
+        int attempts=0; Exception? nativeFailure=null; Exception? observed=null;
+        try { ReplaceSettingsFile(stage,dest,(from,to,overwrite)=>{
+            attempts++;Assert.True(overwrite);
+            try{File.Move(from,to,overwrite);}catch(Exception ex){nativeFailure=ex;throw;}
+        }); } catch(Exception ex){observed=ex;}
+        Assert.Equal(1,attempts);
+        Assert.Same(nativeFailure,observed);
+        reader.Dispose();
+        Assert.Equal(nativeFailure is null?"new settings":"original",File.ReadAllText(dest));
+    }
+
+    [Fact]
+    public void UnreadableRetryStampReturnsOriginalNativeErrorWithoutAnotherMove()
+    {
+        var root=Path.Combine(Path.GetTempPath(),"clipton-settings-retry-tests",Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var dest=Path.Combine(root,"settings.json"); var stage=Path.Combine(root,"stage.tmp");
+        File.WriteAllText(dest,"original");File.WriteAllText(stage,"new settings");
+        using var reader=File.Open(dest,FileMode.Open,FileAccess.Read,FileShare.Read);
+        FileStream? changedLock=null;Exception? original=null;int attempts=0;
+        try{
+            var observed=Assert.ThrowsAny<Exception>(()=>ReplaceSettingsFile(stage,dest,(from,to,overwrite)=>{
+                attempts++;
+                try{File.Move(from,to,overwrite);}catch(Exception ex){original=ex;reader.Dispose();changedLock=File.Open(dest,FileMode.Open,FileAccess.Read,FileShare.None);throw;}
+            }));
+            Assert.NotNull(original);Assert.Same(original,observed);Assert.Equal(1,attempts);
+        }finally{changedLock?.Dispose();}
+        Assert.Equal("original",File.ReadAllText(dest));
+        Assert.Equal("new settings",File.ReadAllText(stage));
+    }
+
+    [Fact]
+    public void RetryOfAbsentTargetDoesNotOverwriteNewCompetingFile()
+    {
+        var root=Path.Combine(Path.GetTempPath(),"clipton-settings-retry-tests",Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var dest=Path.Combine(root,"settings.json"); var stage=Path.Combine(root,"stage.tmp");
+        File.WriteAllText(stage,"new settings");int attempts=0;
+        Assert.ThrowsAny<IOException>(()=>ReplaceSettingsFile(stage,dest,(from,to,overwrite)=>{
+            attempts++;
+            if(attempts==1){Assert.True(overwrite);throw new IOException("simulated initial sharing violation",unchecked((int)0x80070020));}
+            Assert.False(overwrite);
+            // Another publisher wins after the stamp check, before rename.
+            File.WriteAllText(to,"competing file");File.Move(from,to,overwrite);
+        }));
+        Assert.Equal(2,attempts);Assert.Equal("competing file",File.ReadAllText(dest));Assert.Equal("new settings",File.ReadAllText(stage));
+    }
+
+    private static void ReplaceSettingsFile(string stage,string dest,Action<string,string,bool> move)
+    {
+        var method=typeof(JsonSettingsStore).GetMethod("ReplaceSettingsFile",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        try { method.Invoke(null,[stage,dest,move]); }
+        catch(System.Reflection.TargetInvocationException ex) { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException!).Throw(); }
+    }
+
+    [Fact]
     public void Load_DefaultSettings_EnableEncryptedHistory()
     {
         var path = Path.Combine(Path.GetTempPath(), "clipton-tests", Guid.NewGuid().ToString("N"), "settings.json");

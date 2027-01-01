@@ -7,6 +7,21 @@ namespace Clipton.WinUI.Tests;
 public sealed class RuntimeSafetyRegressionTests
 {
     [Fact]
+    public void DataDirectoryDisplay_ExplicitDefaultSelectionIsPendingUntilRestart()
+    {
+        const string custom = @"C:\fixture\custom";
+        const string defaultDirectory = @"C:\fixture\default";
+        // Selecting the default via the folder picker saves a null configured
+        // directory, exactly as Reset does. Neither case has restarted yet.
+        var pending = MainWindow.DataDirectoryDisplayState(null, custom, defaultDirectory, defaultSelectedThisSession: true);
+        Assert.Equal((defaultDirectory, true, true), pending);
+        Assert.Equal((defaultDirectory, false, true), MainWindow.DataDirectoryDisplayState(null, defaultDirectory, defaultDirectory, false));
+        // Explicit launch override: no selection has been made during this session.
+        Assert.Equal((defaultDirectory, false, false), MainWindow.DataDirectoryDisplayState(null, custom, defaultDirectory, false));
+        Assert.Equal((custom, true, false), MainWindow.DataDirectoryDisplayState(custom, defaultDirectory, defaultDirectory, false));
+    }
+
+    [Fact]
     public async Task CopySnippet_PublishesOnlyTheSelectedTextAndChecksLock()
     {
         using var runtime = new CliptonRuntime(CreateTestRoot(), isSafeMode: true);

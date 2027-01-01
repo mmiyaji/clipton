@@ -50,7 +50,6 @@ public sealed class MainWindow : Window
     private const string AuthorUrl = "https://ruhenheim.org";
     private const string ChangelogUrl = "https://github.com/mmiyaji/clipton/blob/main/CHANGELOG.md";
     private const string DonationUrl = "https://www.buymeacoffee.com/erumdoor";
-    private const string DonationBannerUrl = "https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png";
     private const string SnippetVariablesUrl = "https://mmiyaji.github.io/clipton/snippet-variables/";
     private readonly CliptonRuntime _runtime;
     private readonly Grid _root = new();
@@ -58,15 +57,34 @@ public sealed class MainWindow : Window
     private ContentDialog? _protectedDialog;
     private readonly NavigationView _navigationView = new();
     private readonly ScrollViewer _contentScroller = new();
-    private readonly StackPanel _generalPage = SettingsPage();
+    private readonly StackPanel _generalPage = FlatSettingsPage();
     private readonly StackPanel _historyPage = SettingsPage();
-    private readonly StackPanel _historySettingsPage = SettingsPage();
-    private readonly StackPanel _advancedPage = SettingsPage();
+    private readonly StackPanel _historySettingsPage = FlatSettingsPage();
+    private readonly StackPanel _advancedPage = FlatSettingsPage();
     private readonly StackPanel _snippetPage = SettingsPage();
-    private readonly StackPanel _donationPage = SettingsPage();
-    private readonly StackPanel _aboutPage = SettingsPage();
+    private readonly StackPanel _donationPage = FlatSettingsPage();
+    private readonly StackPanel _aboutPage = FlatSettingsPage();
     private readonly StackPanel _historyListHost = new() { Spacing = 10 };
     private readonly ListView _historyListView = new();
+    private readonly Grid _historyLayoutGrid = new() { ColumnSpacing = 0, RowSpacing = 12 };
+    private readonly Grid _historySearchRow = new() { ColumnSpacing = 8, RowSpacing = 8 };
+    private readonly StackPanel _historyDetailPanel = new() { Spacing = 10 };
+    private readonly TextBlock _historyDetailTitle = Header(16);
+    private readonly TextBlock _historyDetailMeta = Description();
+    private readonly TextBox _historyDetailText = new() { IsReadOnly = true, AcceptsReturn = true,
+        TextWrapping = TextWrapping.Wrap, MinHeight = 132, MaxHeight = 250 };
+    private readonly ContentControl _historyDetailImage = new() { HorizontalContentAlignment = HorizontalAlignment.Center };
+    private readonly Button _historyCopyButton = new();
+    private readonly Button _historyPinButton = new();
+    private readonly Button _historyMoreButton = new();
+    private readonly TextBlock _historyCopyStatus = Description();
+    private readonly Grid _historyDetailActionGrid = new() { ColumnSpacing = 8, RowSpacing = 8 };
+    private HistoryItemViewModel? _historyDetailItem;
+    private Border? _historyMasterBorder;
+    private Border? _historyDetailBorder;
+    private bool _historyCopyPending;
+    private (bool Compact, int Columns)? _historyAdaptiveLayout;
+    private readonly Grid _snippetToolbarGrid = new() { ColumnSpacing = 8, RowSpacing = 8 };
     private readonly TextBlock _historyEmptyText = Description();
     private readonly TreeView _snippetTree = new();
     private readonly Dictionary<TreeViewNode, SnippetItemViewModel> _snippetNodes = [];
@@ -74,6 +92,7 @@ public sealed class MainWindow : Window
     private readonly HashSet<string> _collapsedSnippetFolders = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<Border> _cards = [];
     private readonly List<Border> _rowSeparators = [];
+    private readonly List<Border> _sectionSeparators = [];
     private readonly List<NavigationViewItem> _navItems = [];
     private readonly NavigationViewItemHeader _navClipboardHeader = new();
     private readonly NavigationViewItemHeader _navSettingsHeader = new();
@@ -81,7 +100,10 @@ public sealed class MainWindow : Window
     private readonly Dictionary<ToggleSwitch, TextBlock> _toggleStateLabels = [];
     private readonly List<(TextBlock TextBlock, string Key)> _localizedTextBlocks = [];
     private readonly List<(FrameworkElement Element, string TitleKey, string DescriptionKey)> _settingAutomationTargets = [];
-    private readonly List<(Grid Grid, FrameworkElement Texts, FrameworkElement Action)> _settingCardLayouts = [];
+    private readonly List<(Grid Grid, FrameworkElement Texts, FrameworkElement Action, double MaxActionWidth)> _settingCardLayouts = [];
+    private readonly List<(FrameworkElement Element, string HelpKey)> _settingDetails = [];
+    private readonly List<(TextBlock Header, TextBlock Description)> _pageHeaderHelp = [];
+    private readonly List<(StackPanel Panel, double StackBelow)> _settingActionPanels = [];
     private readonly List<TextBlock> _descriptionTextBlocks = [];
     private readonly TextBlock _titleText = Header(20);
     private readonly TextBlock _hotkeyText = Description();
@@ -90,7 +112,14 @@ public sealed class MainWindow : Window
     private readonly Image _appLogoImage = new() { Width = 32, Height = 32 };
     private readonly StackPanel _navigationPaneFooter = new() { Padding = new Thickness(8, 10, 8, 0), Spacing = 12 };
     private readonly Border _hotkeyPill;
-    private readonly Border _captureStatusPill;
+    private readonly Button _captureStatusPill;
+    private readonly FontIcon _captureStatusLinkIcon = new()
+    {
+        Glyph = "\uE76C",
+        FontFamily = new FontFamily("Segoe Fluent Icons"),
+        FontSize = 11,
+        VerticalAlignment = VerticalAlignment.Center
+    };
     private readonly FontIcon _captureStatusIcon = new()
     {
         Glyph = "",
@@ -115,15 +144,16 @@ public sealed class MainWindow : Window
     private readonly ComboBox _hotkeyBox = new();
     private readonly Button _captureHotkeyButton = new();
     private readonly Button _resetHotkeyButton = new();
+    private readonly Dictionary<string, Button> _shortcutResetButtons = new(StringComparer.Ordinal);
     private readonly ComboBox _themeBox = new();
     private readonly ComboBox _localeBox = new();
     private readonly ComboBox _quickMenuTopLevelHistoryItemsBox = new();
     private readonly ComboBox _quickMenuDisplayModeBox = new();
     private readonly ComboBox _quickMenuImagePreviewSizeBox = new();
-    private readonly ComboBox _quickMenuSearchShortcutBox = new();
-    private readonly ComboBox _quickMenuPlainTextShortcutBox = new();
-    private readonly ComboBox _quickMenuMaskShortcutBox = new();
-    private readonly ComboBox _quickMenuCapturedAtShortcutBox = new();
+    private readonly Button _quickMenuSearchShortcutBox = new();
+    private readonly Button _quickMenuPlainTextShortcutBox = new();
+    private readonly Button _quickMenuMaskShortcutBox = new();
+    private readonly Button _quickMenuCapturedAtShortcutBox = new();
     private readonly Dictionary<string, (ToggleSwitch Toggle, string LabelKey, FrameworkElement Row)> _quickMenuPasteOptionToggles = [];
     private readonly List<(string TitleKey, Expander Expander, IReadOnlyList<(string Id, string LabelKey)> Options)> _quickMenuPasteOptionGroups = [];
     private readonly Dictionary<Expander, bool> _quickMenuPasteOptionExpansionBeforeSearch = [];
@@ -223,7 +253,9 @@ public sealed class MainWindow : Window
     private readonly Button _licensesButton = new();
     private readonly Button _donationButton = new();
     private readonly TextBlock _donationFallbackText = new();
-    private readonly HyperlinkButton _donationLinkButton = new();
+    private bool _donationImageFailed;
+    private readonly Image _donationImage = new() { MaxWidth = 272, Height = 76.4, Stretch = Stretch.Uniform };
+    private readonly Image _aboutLogoImage = new() { Width = 56, Height = 56, Stretch = Stretch.Uniform };
     private readonly TextBlock _storeUpdateStatusText = Description();
     private readonly Button _checkStoreUpdateButton = new();
     private readonly Button _installStoreUpdateButton = new();
@@ -238,11 +270,15 @@ public sealed class MainWindow : Window
     private readonly Button _exitApplicationButton = new();
     private readonly Button _openLogsButton = new();
     private readonly Button _clearLogsButton = new();
+    private bool _dataDirectoryDefaultResetPending;
     private readonly TextBlock _dataDirectoryText = Description();
     private readonly Button _openDataDirectoryButton = new();
     private readonly Button _changeDataDirectoryButton = new();
     private readonly Button _resetDataDirectoryButton = new();
     private string? _selectedHistoryId;
+    // Only a stable identity is kept during asynchronous search; never keep the old row or preview.
+    private string? _historySelectionRestoreId;
+    private bool _historySearchPending;
     private SnippetItemViewModel? _selectedSnippet;
     private string _selectedSnippetFolder = string.Empty;
     private bool _updatingSnippetTreeSelection;
@@ -294,13 +330,28 @@ public sealed class MainWindow : Window
         _storeUpdateAvailable |= runtime.StoreUpdateAvailable;
         _brandHeader = BuildBrandHeader();
         _hotkeyPill = Pill(_hotkeyText);
-        _captureStatusPill = Pill(new StackPanel
+        var captureStatusContent = new Grid { ColumnSpacing = 6 };
+        captureStatusContent.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        captureStatusContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        captureStatusContent.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _captureStatusText.VerticalAlignment = VerticalAlignment.Center;
+        _captureStatusText.TextWrapping = TextWrapping.Wrap;
+        Grid.SetColumn(_captureStatusText, 1);
+        Grid.SetColumn(_captureStatusLinkIcon, 2);
+        captureStatusContent.Children.Add(_captureStatusIcon);
+        captureStatusContent.Children.Add(_captureStatusText);
+        captureStatusContent.Children.Add(_captureStatusLinkIcon);
+        _captureStatusPill = new Button
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            Children = { _captureStatusIcon, _captureStatusText }
-        });
-        _captureStatusPill.BorderThickness = new Thickness(1);
+            Content = captureStatusContent,
+            Padding = new Thickness(10, 7, 10, 8),
+            CornerRadius = new CornerRadius(5),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        _captureStatusPill.Click += (_, _) => NavigateToPauseCaptureSetting();
         ConfigureAutomationIds();
         _windowProc = WindowProc;
         TrackDescriptionText(
@@ -483,10 +534,15 @@ public sealed class MainWindow : Window
 
     public void HideHistoryPageForLock()
     {
+        _historySelectionRestoreId = null;
+        _historySearchPending = false;
+        _selectedHistoryId = null;
+        _historyListView.SelectedItem = null;
         if (IsProtectedPageIndex(_selectedPageIndex))
         {
             SelectPage(0);
         }
+        UpdateHistoryDetail();
     }
 
     private async Task<bool> EnsureHistoryAccessUnlockedAsync(bool showWindow)
@@ -569,6 +625,8 @@ public sealed class MainWindow : Window
         CancelHistorySearch();
         if (_runtime.RequiresHistoryAccessUnlock)
         {
+            _historySelectionRestoreId = null;
+            _historySearchPending = false;
             _historyListView.Items.Clear();
             _historyRowCache.Clear();
             _selectedHistoryId = null;
@@ -605,6 +663,10 @@ public sealed class MainWindow : Window
 
     private void ShowHistorySearchPending()
     {
+        if (_historyListView.SelectedItem is ListViewItem { Tag: HistoryItemViewModel selected })
+            _historySelectionRestoreId = selected.Id;
+        _historySearchPending = true;
+        _selectedHistoryId = null;
         _historyListView.Items.Clear();
         _historyEmptyText.Text = _runtime.Translate("QuickMenuFolderLoading");
         _historyEmptyText.Visibility = Visibility.Visible;
@@ -644,7 +706,10 @@ public sealed class MainWindow : Window
             AppDiagnostics.Log(exception, "Settings history search");
             if (!token.IsCancellationRequested && _runtime.CanUseProtectedData(version))
             {
+                _historySelectionRestoreId = null;
+                _historySearchPending = false;
                 _historyEmptyText.Text = _runtime.Translate("HistorySearchFailed");
+                UpdateHistoryActionButtons();
             }
         }
         finally
@@ -658,7 +723,13 @@ public sealed class MainWindow : Window
 
     private void RenderHistory(IReadOnlyList<ClipboardSnapshot> history, int totalCount)
     {
-        var selectedId = _selectedHistoryId;
+        // Consume the saved identity once. A nonmatching or nonvisible result
+        // must not leave a latent selection which can reappear on a later query.
+        var selectedId = _historyListView.SelectedItem is ListViewItem { Tag: HistoryItemViewModel selected }
+            ? selected.Id : _historySelectionRestoreId;
+        _historySelectionRestoreId = null;
+        _selectedHistoryId = null;
+        _historySearchPending = false;
         _historyListView.Items.Clear();
         var visibleCount = Math.Min(_historyVisibleLimit, history.Count);
         PruneHistoryRowCache(history.Take(visibleCount));
@@ -688,6 +759,7 @@ public sealed class MainWindow : Window
             }
         }
 
+        UpdateHistorySearchStatus(syncControls: false);
         UpdateHistoryActionButtons();
     }
 
@@ -712,9 +784,16 @@ public sealed class MainWindow : Window
             UseSystemFocusVisuals = true
         };
         AutomationProperties.SetName(listItem, item.ToString());
-        listItem.DoubleTapped += (_, _) => _runtime.PasteHistoryItem(item.Id, asPlainText: false);
+        listItem.DoubleTapped += (_, _) =>
+        {
+            if (!_historySearchPending && !_runtime.RequiresHistoryAccessUnlock
+                && _historyListView.Items.Contains(listItem))
+                _runtime.PasteHistoryItem(item.Id, asPlainText: false);
+        };
         listItem.RightTapped += (_, _) =>
         {
+            if (_historySearchPending || _runtime.RequiresHistoryAccessUnlock
+                || !_historyListView.Items.Contains(listItem)) return;
             _selectedHistoryId = item.Id;
             _historyListView.SelectedItem = listItem;
         };
@@ -779,11 +858,9 @@ public sealed class MainWindow : Window
         _privacyButton.Content = t("PrivacyPolicy");
         _licensesButton.Content = t("ThirdPartyLicenses");
         _donationFallbackText.Text = t("BuyMeACoffee");
-        _donationLinkButton.Content = t("DonationOpenBuyMeACoffee");
         AutomationProperties.SetName(_donationButton, t("BuyMeACoffee"));
-        AutomationProperties.SetName(_donationLinkButton, t("DonationOpenBuyMeACoffee"));
+        AutomationProperties.SetHelpText(_donationButton, t("DonationOpenBuyMeACoffee"));
         RefreshStoreUpdateTexts();
-        RefreshSettingControlAutomation();
         SetCommandButton(_exitApplicationButton, "\uE7E8", t("ExitApplication"));
         ApplyCritical(_exitApplicationButton);
         SetCommandButton(_openLogsButton, "\uE838", t("OpenLogs"));
@@ -792,7 +869,6 @@ public sealed class MainWindow : Window
         SetCommandButton(_openDataDirectoryButton, "\uE838", t("OpenFolder"));
         SetCommandButton(_changeDataDirectoryButton, "\uE8B7", t("Change"));
         SetCommandButton(_resetDataDirectoryButton, "\uE777", t("UseDefault"));
-        UpdateDataDirectoryText();
         _maskPatternsBox.PlaceholderText = t("MaskPatternDefinitions");
         _maskTestBox.PlaceholderText = t("MaskTestText");
         _maskDefinitionsResetButton.Content = t("ResetToDefaults");
@@ -800,7 +876,8 @@ public sealed class MainWindow : Window
         _maskDefinitionsSaveButton.Content = t("Save");
         AutomationProperties.SetName(_maskDefinitionsSaveButton, t("Save"));
         _captureHotkeyButton.Content = t("CaptureHotkey");
-        _resetHotkeyButton.Content = t("ResetHotkey");
+        RefreshShortcutResetButton(_resetHotkeyButton, "Hotkey", HotkeyGesture.Default.ToString(),
+            _runtime.Settings.Hotkey, _runtime.HotkeyNeedsSave);
         SetCommandButton(_resetQuickMenuPasteOptionsButton, "\uE777", t("UseDefault"));
         _quickMenuPasteOptionsSearchBox.PlaceholderText = $"{t("Search")} — {t("QuickMenuPasteOptionsSection")}";
         AutomationProperties.SetName(_quickMenuPasteOptionsSearchBox, _quickMenuPasteOptionsSearchBox.PlaceholderText);
@@ -871,16 +948,20 @@ public sealed class MainWindow : Window
         SetComboSelection(_localeBox, _runtime.Settings.Locale, refreshSelectionBox: true);
         SetComboSelection(_quickMenuDisplayModeBox, _runtime.Settings.QuickMenuDisplayMode, refreshSelectionBox: true);
         SetComboSelection(_quickMenuImagePreviewSizeBox, _runtime.Settings.QuickMenuImagePreviewSize, refreshSelectionBox: true);
-        SetComboSelection(_quickMenuSearchShortcutBox, _runtime.Settings.QuickMenuShortcuts.Search, refreshSelectionBox: true);
-        SetComboSelection(_quickMenuPlainTextShortcutBox, _runtime.Settings.QuickMenuShortcuts.PastePlainText, refreshSelectionBox: true);
-        SetComboSelection(_quickMenuMaskShortcutBox, _runtime.Settings.QuickMenuShortcuts.ToggleMaskReveal, refreshSelectionBox: true);
-        SetComboSelection(_quickMenuCapturedAtShortcutBox, _runtime.Settings.QuickMenuShortcuts.ToggleCapturedAt, refreshSelectionBox: true);
+        RefreshShortcutButton(_quickMenuSearchShortcutBox, nameof(QuickMenuShortcutSettings.Search));
+        RefreshShortcutButton(_quickMenuPlainTextShortcutBox, nameof(QuickMenuShortcutSettings.PastePlainText));
+        RefreshShortcutButton(_quickMenuMaskShortcutBox, nameof(QuickMenuShortcutSettings.ToggleMaskReveal));
+        RefreshShortcutButton(_quickMenuCapturedAtShortcutBox, nameof(QuickMenuShortcutSettings.ToggleCapturedAt));
         RefreshQuickMenuPasteOptionChecks();
         UpdateHistoryAccessLockUi();
         UpdateSelectedSnippetText();
         RefreshSnippetTree();
         UpdateHistorySearchStatus(syncControls: !_historySearchDebouncing);
+        UpdateHistoryDetail();
         UpdateMaskTestPreview();
+        RefreshSettingControlAutomation();
+        RefreshSettingDetails();
+        UpdateDataDirectoryText();
         _loading = false;
     }
 
@@ -900,11 +981,12 @@ public sealed class MainWindow : Window
         SetAutomationId(_quickMenuImagePreviewSizeBox, "QuickMenuImagePreviewSizeComboBox");
         SetAutomationId(_quickMenuShowCapturedAtToggle, "QuickMenuCapturedAtToggle");
         SetAutomationId(_quickMenuShowShortcutHintsToggle, "QuickMenuShortcutHintsToggle");
-        SetAutomationId(_quickMenuSearchShortcutBox, "QuickMenuSearchShortcutComboBox");
-        SetAutomationId(_quickMenuPlainTextShortcutBox, "QuickMenuPlainTextShortcutComboBox");
-        SetAutomationId(_quickMenuMaskShortcutBox, "QuickMenuMaskShortcutComboBox");
-        SetAutomationId(_quickMenuCapturedAtShortcutBox, "QuickMenuCapturedAtShortcutComboBox");
+        SetAutomationId(_quickMenuSearchShortcutBox, "QuickMenuSearchShortcutInputButton");
+        SetAutomationId(_quickMenuPlainTextShortcutBox, "QuickMenuPlainTextShortcutInputButton");
+        SetAutomationId(_quickMenuMaskShortcutBox, "QuickMenuMaskShortcutInputButton");
+        SetAutomationId(_quickMenuCapturedAtShortcutBox, "QuickMenuCapturedAtShortcutInputButton");
         SetAutomationId(_pauseCaptureToggle, "PauseCaptureToggle");
+        SetAutomationId(_captureStatusPill, "CapturePausedSettingsButton");
         SetAutomationId(_diagnosticLoggingToggle, "DiagnosticLoggingToggle");
         SetAutomationId(_autoCheckStoreUpdatesToggle, "AutoCheckStoreUpdatesToggle");
         SetAutomationId(_persistHistoryToggle, "PersistHistoryToggle");
@@ -973,7 +1055,6 @@ public sealed class MainWindow : Window
         SetAutomationId(_privacyButton, "PrivacyButton");
         SetAutomationId(_licensesButton, "ThirdPartyLicensesButton");
         SetAutomationId(_donationButton, "DonationButton");
-        SetAutomationId(_donationLinkButton, "DonationLinkButton");
         SetAutomationId(_openDataDirectoryButton, "OpenDataDirectoryButton");
         SetAutomationId(_changeDataDirectoryButton, "ChangeDataDirectoryButton");
         SetAutomationId(_resetDataDirectoryButton, "ResetDataDirectoryButton");
@@ -1098,26 +1179,21 @@ public sealed class MainWindow : Window
         };
         _captureHotkeyButton.Click += async (_, _) => await CaptureCustomHotkeyAsync();
         _resetHotkeyButton.Click += async (_, _) => await ConfirmAndResetHotkeyAsync();
-        var hotkeyControls = new Grid
-        {
-            ColumnSpacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        hotkeyControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        hotkeyControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        hotkeyControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var hotkeyControls = SettingActionPanel(600);
         _hotkeyBox.MinWidth = 180;
         AlignSettingControl(_hotkeyBox);
         AlignSettingControl(_captureHotkeyButton);
-        AlignSettingControl(_resetHotkeyButton);
+        ConfigureShortcutResetButton(_resetHotkeyButton);
         hotkeyControls.Children.Add(_hotkeyBox);
-        Grid.SetColumn(_captureHotkeyButton, 1);
-        hotkeyControls.Children.Add(_captureHotkeyButton);
-        Grid.SetColumn(_resetHotkeyButton, 2);
-        hotkeyControls.Children.Add(_resetHotkeyButton);
-        _generalPage.Children.Add(SettingCard("\uE765", "Hotkey", "HotkeyDescription", hotkeyControls));
+        hotkeyControls.Children.Add(ShortcutControlPair(_captureHotkeyButton, _resetHotkeyButton));
+        _generalPage.Children.Add(SettingCard("Hotkey", "HotkeyDescription", hotkeyControls));
 
+        _startupToggle.Toggled += (_, _) => _ = SetStartupAsyncSafely();
+        _generalPage.Children.Add(SettingCard("Startup", "StartupDescription", _startupToggle));
+        _hideSettingsWindowOnStartupToggle.Toggled += (_, _) => SaveStartupWindowOptions();
+        _generalPage.Children.Add(SettingCard("HideSettingsWindowOnStartup", "HideSettingsWindowOnStartupDescription", _hideSettingsWindowOnStartupToggle));
+
+        _generalPage.Children.Add(SectionHeader("AppearanceSection"));
         _themeBox.Items.Add(new ComboBoxItem { Tag = "system" });
         _themeBox.Items.Add(new ComboBoxItem { Tag = "light" });
         _themeBox.Items.Add(new ComboBoxItem { Tag = "dark" });
@@ -1127,7 +1203,7 @@ public sealed class MainWindow : Window
             _runtime.SetTheme(theme);
             ApplyTheme();
         };
-        _generalPage.Children.Add(SettingCard("\uE790", "Theme", "ThemeDescription", _themeBox, showDescription: false));
+        _generalPage.Children.Add(SettingCard("Theme", "ThemeDescription", _themeBox, showDescription: false));
 
         _localeBox.Items.Add(new ComboBoxItem { Tag = "system" });
         foreach (var supportedLocale in LocalizationCatalog.SupportedLocales)
@@ -1140,26 +1216,9 @@ public sealed class MainWindow : Window
             _runtime.SetLocale(locale);
             RefreshTexts();
         };
-        _generalPage.Children.Add(SettingCard("\uE8C1", "Language", "LanguageDescription", _localeBox, showDescription: false));
-
-        _startupToggle.Toggled += (_, _) => _ = SetStartupAsyncSafely();
-        _generalPage.Children.Add(SettingCard("\uE7C3", "Startup", "StartupDescription", _startupToggle));
-        _hideSettingsWindowOnStartupToggle.Toggled += (_, _) => SaveStartupWindowOptions();
-        _generalPage.Children.Add(SettingCard("\uE8BB", "HideSettingsWindowOnStartup", "HideSettingsWindowOnStartupDescription", _hideSettingsWindowOnStartupToggle));
-
-        _generalPage.Children.Add(SectionHeader("StorageSection"));
-        _generalPage.Children.Add(BuildDataDirectoryCard());
+        _generalPage.Children.Add(SettingCard("Language", "LanguageDescription", _localeBox, showDescription: false));
 
         _generalPage.Children.Add(SectionHeader("QuickMenuSection"));
-        foreach (var count in QuickMenuHistoryBuckets.TopLevelHistoryItemOptions)
-        {
-            _quickMenuTopLevelHistoryItemsBox.Items.Add(new ComboBoxItem { Tag = count.ToString() });
-        }
-
-        _quickMenuTopLevelHistoryItemsBox.Width = 180;
-        _quickMenuTopLevelHistoryItemsBox.SelectionChanged += (_, _) => ChangeQuickMenuTopLevelHistoryItems();
-        _generalPage.Children.Add(SettingCard("\uE8B7", "QuickMenuTopLevelHistoryItems", "QuickMenuTopLevelHistoryItemsDescription", _quickMenuTopLevelHistoryItemsBox));
-
         foreach (var mode in new[] { "default", "rich" })
         {
             _quickMenuDisplayModeBox.Items.Add(new ComboBoxItem { Tag = mode });
@@ -1167,7 +1226,16 @@ public sealed class MainWindow : Window
 
         _quickMenuDisplayModeBox.Width = 180;
         _quickMenuDisplayModeBox.SelectionChanged += (_, _) => ChangeQuickMenuDisplayMode();
-        _generalPage.Children.Add(SettingCard("\uE771", "QuickMenuDisplayMode", "QuickMenuDisplayModeDescription", _quickMenuDisplayModeBox));
+        _generalPage.Children.Add(SettingCard("QuickMenuDisplayMode", "QuickMenuDisplayModeDescription", _quickMenuDisplayModeBox));
+
+        foreach (var count in QuickMenuHistoryBuckets.TopLevelHistoryItemOptions)
+        {
+            _quickMenuTopLevelHistoryItemsBox.Items.Add(new ComboBoxItem { Tag = count.ToString() });
+        }
+
+        _quickMenuTopLevelHistoryItemsBox.Width = 180;
+        _quickMenuTopLevelHistoryItemsBox.SelectionChanged += (_, _) => ChangeQuickMenuTopLevelHistoryItems();
+        _generalPage.Children.Add(SettingCard("QuickMenuTopLevelHistoryItems", "QuickMenuTopLevelHistoryItemsDescription", _quickMenuTopLevelHistoryItemsBox));
 
         foreach (var size in new[] { "none", "small", "medium", "large" })
         {
@@ -1176,11 +1244,14 @@ public sealed class MainWindow : Window
 
         _quickMenuImagePreviewSizeBox.Width = 180;
         _quickMenuImagePreviewSizeBox.SelectionChanged += (_, _) => ChangeQuickMenuImagePreviewSize();
-        _generalPage.Children.Add(SettingCard("\uEB9F", "ImagePreviewSize", "ImagePreviewSizeDescription", _quickMenuImagePreviewSizeBox));
+        _generalPage.Children.Add(SettingCard("ImagePreviewSize", "ImagePreviewSizeDescription", _quickMenuImagePreviewSizeBox));
         _quickMenuShowCapturedAtToggle.Toggled += (_, _) => SaveQuickMenuDisplayOptions();
-        _generalPage.Children.Add(SettingCard("\uE823", "QuickMenuShowCapturedAt", "QuickMenuShowCapturedAtDescription", _quickMenuShowCapturedAtToggle));
+        _generalPage.Children.Add(SettingCard("QuickMenuShowCapturedAt", "QuickMenuShowCapturedAtDescription", _quickMenuShowCapturedAtToggle));
         _quickMenuShowShortcutHintsToggle.Toggled += (_, _) => SaveQuickMenuDisplayOptions();
-        _generalPage.Children.Add(SettingCard("\uE765", "QuickMenuShowShortcutHints", "QuickMenuShowShortcutHintsDescription", _quickMenuShowShortcutHintsToggle));
+        _generalPage.Children.Add(SettingCard("QuickMenuShowShortcutHints", "QuickMenuShowShortcutHintsDescription", _quickMenuShowShortcutHintsToggle));
+
+        _generalPage.Children.Add(SectionHeader("StorageSection"));
+        _generalPage.Children.Add(BuildDataDirectoryCard());
 
         _generalPage.Children.Add(SectionHeader("QuickMenuShortcutsSection"));
         _generalPage.Children.Add(BuildQuickMenuShortcutsPanel());
@@ -1191,7 +1262,7 @@ public sealed class MainWindow : Window
         _advancedPage.Children.Add(PageHeader(_advancedHeaderText, _advancedDescriptionText));
         _advancedPage.Children.Add(SectionHeader("QuickMenuPasteOptionsSection"));
         _advancedPage.Children.Add(BuildQuickMenuPasteOptionsPanel());
-        _advancedPage.Children.Add(SectionHeader("DiagnosticLogging"));
+        _advancedPage.Children.Add(SectionHeader("DiagnosticLoggingSection"));
         _advancedPage.Children.Add(BuildDiagnosticLoggingCard());
     }
 
@@ -1202,7 +1273,7 @@ public sealed class MainWindow : Window
         introduction.ColumnDefinitions.Add(new ColumnDefinition());
         introduction.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var introductionText = new StackPanel { Spacing = 4 };
-        introductionText.Children.Add(DescriptionText("QuickMenuPasteOptionsDescription", fontSize: 12, wrapping: TextWrapping.Wrap));
+        AttachSettingDetails(_quickMenuPasteOptionsSearchBox, "QuickMenuPasteOptionsDescription");
         introductionText.Children.Add(_quickMenuPasteOptionsStatusText);
         introduction.Children.Add(introductionText);
         _resetQuickMenuPasteOptionsButton.HorizontalAlignment = HorizontalAlignment.Right;
@@ -1268,7 +1339,7 @@ public sealed class MainWindow : Window
                 (QuickMenuPasteOptionIds.PasteFileNamesWithoutExtension, "PasteFileNamesWithoutExtension"),
                 (QuickMenuPasteOptionIds.PasteFileDirectories, "PasteFileDirectories")
             ]));
-        return Card(panel);
+        return FlatSettingsBlock(panel);
     }
 
     private UIElement BuildQuickMenuPasteOptionGroup(string titleKey, IReadOnlyList<(string Id, string LabelKey)> options)
@@ -1307,7 +1378,7 @@ public sealed class MainWindow : Window
     {
         var row = new Grid
         {
-            Padding = new Thickness(16, 7, 16, 7),
+            Padding = new Thickness(10, 7, 10, 7),
             ColumnSpacing = 12,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -1327,110 +1398,146 @@ public sealed class MainWindow : Window
 
     private UIElement BuildQuickMenuShortcutsPanel()
     {
-        ConfigureShortcutCombo(
-            _quickMenuSearchShortcutBox,
-            nameof(QuickMenuShortcutSettings.Search),
-            ["Ctrl+S", "Ctrl+F", "S", "F"]);
-        ConfigureShortcutCombo(
-            _quickMenuPlainTextShortcutBox,
-            nameof(QuickMenuShortcutSettings.PastePlainText),
-            ["T", "P", "Ctrl+T", "Ctrl+P"]);
-        ConfigureShortcutCombo(
-            _quickMenuMaskShortcutBox,
-            nameof(QuickMenuShortcutSettings.ToggleMaskReveal),
-            ["Ctrl+M"]);
-        ConfigureShortcutCombo(
-            _quickMenuCapturedAtShortcutBox,
-            nameof(QuickMenuShortcutSettings.ToggleCapturedAt),
-            ["Ctrl+D", "D"]);
+        ConfigureShortcutInput(_quickMenuSearchShortcutBox, nameof(QuickMenuShortcutSettings.Search), "QuickMenuShortcutSearch");
+        ConfigureShortcutInput(_quickMenuPlainTextShortcutBox, nameof(QuickMenuShortcutSettings.PastePlainText), "QuickMenuShortcutPastePlainText");
+        ConfigureShortcutInput(_quickMenuMaskShortcutBox, nameof(QuickMenuShortcutSettings.ToggleMaskReveal), "QuickMenuShortcutToggleMask");
+        ConfigureShortcutInput(_quickMenuCapturedAtShortcutBox, nameof(QuickMenuShortcutSettings.ToggleCapturedAt), "QuickMenuShortcutToggleCapturedAt");
 
         var rows = new StackPanel { Spacing = 0 };
-        rows.Children.Add(ShortcutSettingRow("QuickMenuShortcutSearch", "QuickMenuShortcutSearchDescription", _quickMenuSearchShortcutBox));
-        rows.Children.Add(RowSeparator());
-        rows.Children.Add(ShortcutSettingRow("QuickMenuShortcutPastePlainText", "QuickMenuShortcutPastePlainTextDescription", _quickMenuPlainTextShortcutBox));
-        rows.Children.Add(RowSeparator());
-        rows.Children.Add(ShortcutSettingRow("QuickMenuShortcutToggleMask", "QuickMenuShortcutToggleMaskDescription", _quickMenuMaskShortcutBox));
-        rows.Children.Add(RowSeparator());
-        rows.Children.Add(ShortcutSettingRow("QuickMenuShortcutToggleCapturedAt", "QuickMenuShortcutToggleCapturedAtDescription", _quickMenuCapturedAtShortcutBox));
-        rows.Children.Add(RowSeparator());
+        rows.Children.Add(SectionHeader("QuickMenuEditableShortcutsSection", isSubsection: true));
+        rows.Children.Add(ShortcutSettingRow("QuickMenuShortcutSearch", "QuickMenuShortcutSearchDescription", _quickMenuSearchShortcutBox, nameof(QuickMenuShortcutSettings.Search)));
+        rows.Children.Add(RowSeparator(0));
+        rows.Children.Add(ShortcutSettingRow("QuickMenuShortcutPastePlainText", "QuickMenuShortcutPastePlainTextDescription", _quickMenuPlainTextShortcutBox, nameof(QuickMenuShortcutSettings.PastePlainText)));
+        rows.Children.Add(RowSeparator(0));
+        rows.Children.Add(ShortcutSettingRow("QuickMenuShortcutToggleMask", "QuickMenuShortcutToggleMaskDescription", _quickMenuMaskShortcutBox, nameof(QuickMenuShortcutSettings.ToggleMaskReveal)));
+        rows.Children.Add(RowSeparator(0));
+        rows.Children.Add(ShortcutSettingRow("QuickMenuShortcutToggleCapturedAt", "QuickMenuShortcutToggleCapturedAtDescription", _quickMenuCapturedAtShortcutBox, nameof(QuickMenuShortcutSettings.ToggleCapturedAt)));
+        rows.Children.Add(SectionHeader("QuickMenuFixedShortcutsSection", isSubsection: true));
         rows.Children.Add(ShortcutReadOnlyRow("QuickMenuShortcutImagePreview", "QuickMenuShortcutImagePreviewDescription", "Space"));
-        rows.Children.Add(RowSeparator());
+        rows.Children.Add(RowSeparator(0));
         rows.Children.Add(ShortcutReadOnlyRow("QuickMenuShortcutImagePreviewCopy", "QuickMenuShortcutImagePreviewCopyDescription", "Ctrl+C / Ctrl+X"));
-        rows.Children.Add(RowSeparator());
+        rows.Children.Add(RowSeparator(0));
         rows.Children.Add(ShortcutReadOnlyRow("QuickMenuShortcutImagePreviewZoom", "QuickMenuShortcutImagePreviewZoomDescription", "Ctrl++ / Ctrl+- / Ctrl+0"));
-        rows.Children.Add(RowSeparator());
+        rows.Children.Add(RowSeparator(0));
         rows.Children.Add(ShortcutReadOnlyRow("QuickMenuShortcutNavigate", "QuickMenuShortcutNavigateDescription", "\u2191 / \u2193 / \u2190 / \u2192"));
-        rows.Children.Add(RowSeparator());
+        rows.Children.Add(RowSeparator(0));
         rows.Children.Add(ShortcutReadOnlyRow("QuickMenuShortcutConfirm", "QuickMenuShortcutConfirmDescription", "Enter"));
-        rows.Children.Add(RowSeparator());
+        rows.Children.Add(RowSeparator(0));
         rows.Children.Add(ShortcutReadOnlyRow("QuickMenuShortcutCancel", "QuickMenuShortcutCancelDescription", "Esc"));
-        return Card(rows, new Thickness(0));
+        return FlatSettingsBlock(rows);
     }
 
-    private void ConfigureShortcutCombo(ComboBox comboBox, string action, IEnumerable<string> shortcuts)
+    private void ConfigureShortcutInput(Button button, string action, string titleKey)
     {
-        comboBox.Items.Clear();
-        foreach (var shortcut in shortcuts)
+        button.Tag = titleKey;
+        button.MinWidth = 150;
+        AlignSettingControl(button);
+        var reset = new Button();
+        ConfigureShortcutResetButton(reset);
+        SetAutomationId(reset, $"QuickMenu{action}ShortcutResetButton");
+        _shortcutResetButtons.Add(action, reset);
+        reset.Click += async (_, _) =>
         {
-            comboBox.Items.Add(new ComboBoxItem { Content = shortcut, Tag = shortcut });
-        }
-
-        comboBox.Width = 150;
-        AlignSettingControl(comboBox);
-        comboBox.SelectionChanged += (_, _) => ChangeQuickMenuShortcut(action, comboBox);
+            if (_loading || !reset.IsEnabled) return;
+            reset.IsEnabled = false;
+            try
+            {
+                var result = _runtime.ResetQuickMenuShortcut(action);
+                if (result != ShortcutInputResult.Valid)
+                    await ShowMessageDialogAsync(_runtime.Translate(titleKey), ShortcutValidationMessage(result), _runtime.Translate("Close"));
+                else
+                    button.Focus(FocusState.Programmatic);
+            }
+            finally
+            {
+                RefreshTexts();
+            }
+        };
+        button.Click += async (_, _) =>
+        {
+            if (_loading) return;
+            var shortcut = await PromptForShortcutAsync(action, titleKey, button);
+            if (shortcut is null) return;
+            var result = _runtime.SetQuickMenuShortcut(action, shortcut);
+            if (result != ShortcutInputResult.Valid)
+                await ShowMessageDialogAsync(_runtime.Translate(titleKey), ShortcutValidationMessage(result), _runtime.Translate("Close"));
+            RefreshTexts();
+        };
     }
 
-    private UIElement ShortcutSettingRow(string titleKey, string descriptionKey, FrameworkElement control)
+    private void RefreshShortcutButton(Button button, string action)
+    {
+        var shortcut = QuickMenuShortcutPolicy.Get(_runtime.Settings.QuickMenuShortcuts, action);
+        button.Content = shortcut;
+        if (button.Tag is string titleKey)
+        {
+            var label = $"{_runtime.Translate(titleKey)}: {shortcut}. {_runtime.Translate("CaptureHotkey")}";
+            AutomationProperties.SetName(button, label);
+            ToolTipService.SetToolTip(button, label);
+            if (_shortcutResetButtons.TryGetValue(action, out var reset))
+                RefreshShortcutResetButton(reset, titleKey, QuickMenuShortcutPolicy.DefaultFor(action), shortcut);
+        }
+    }
+
+    private static void ConfigureShortcutResetButton(Button reset)
+    {
+        AlignSettingControl(reset);
+        reset.Width = SettingControlHeight;
+        reset.MinWidth = SettingControlHeight;
+        reset.Padding = new Thickness(0);
+        reset.HorizontalAlignment = HorizontalAlignment.Right;
+        reset.HorizontalContentAlignment = HorizontalAlignment.Center;
+        reset.VerticalContentAlignment = VerticalAlignment.Center;
+    }
+
+    private void RefreshShortcutResetButton(Button reset, string titleKey, string defaultShortcut, string currentShortcut, bool needsSave = false)
+    {
+        var label = string.Format(_runtime.Translate("ResetShortcutToDefault"), _runtime.Translate(titleKey), defaultShortcut);
+        SetIconButton(reset, "\uE777", label);
+        reset.IsEnabled = needsSave || !string.Equals(currentShortcut, defaultShortcut, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static Grid ShortcutControlPair(FrameworkElement input, Button reset)
+    {
+        var controls = new Grid { ColumnSpacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
+        controls.ColumnDefinitions.Add(new ColumnDefinition());
+        controls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        input.HorizontalAlignment = HorizontalAlignment.Stretch;
+        controls.Children.Add(input);
+        Grid.SetColumn(reset, 1);
+        controls.Children.Add(reset);
+        return controls;
+    }
+
+    private UIElement ShortcutSettingRow(string titleKey, string descriptionKey, FrameworkElement control, string action)
     {
         ApplySettingControlAutomation(control, titleKey, descriptionKey);
-        control.HorizontalAlignment = HorizontalAlignment.Right;
-        var row = ShortcutRow(titleKey, descriptionKey);
-        Grid.SetColumn(control, 1);
-        row.Children.Add(control);
-        return row;
+        return SettingsRowContent(titleKey, descriptionKey,
+            ShortcutControlPair(control, _shortcutResetButtons[action]), showDescription: false);
     }
 
     private UIElement ShortcutReadOnlyRow(string titleKey, string descriptionKey, string shortcut)
     {
-        var row = ShortcutRow(titleKey, descriptionKey);
-        var keyText = new TextBlock
+        var keyText = TrackDescriptionText(new TextBlock
         {
             Text = shortcut,
             VerticalAlignment = VerticalAlignment.Center,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Foreground = DescriptionBrush(),
             TextAlignment = TextAlignment.Right,
             TextWrapping = TextWrapping.Wrap,
             MaxWidth = 230
-        };
-        Grid.SetColumn(keyText, 1);
-        row.Children.Add(keyText);
-        return row;
+        });
+        AttachSettingDetails(keyText, descriptionKey);
+        return SettingsRowContent(titleKey, descriptionKey, keyText, showDescription: false);
     }
 
-    private Grid ShortcutRow(string titleKey, string descriptionKey)
-    {
-        var row = new Grid
-        {
-            Padding = new Thickness(16, 11, 16, 11),
-            ColumnSpacing = 16,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        row.ColumnDefinitions.Add(new ColumnDefinition());
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var texts = new StackPanel { Spacing = 3 };
-        texts.Children.Add(LocalizedText(titleKey, fontWeight: Microsoft.UI.Text.FontWeights.SemiBold));
-        texts.Children.Add(DescriptionText(descriptionKey, fontSize: 12, wrapping: TextWrapping.Wrap));
-        row.Children.Add(texts);
-        return row;
-    }
-
-    private Border RowSeparator()
+    private Border RowSeparator(double inset = 16)
     {
         var separator = new Border
         {
             Height = 1,
-            Margin = new Thickness(16, 0, 16, 0),
+            Margin = new Thickness(inset, 0, inset, 0),
             Background = RowSeparatorBrush()
         };
         _rowSeparators.Add(separator);
@@ -1447,7 +1554,6 @@ public sealed class MainWindow : Window
         management.Items.Add(_clearHistoryItem);
         _manageHistoryButton.Flyout = management;
         _manageHistoryButton.HorizontalAlignment = HorizontalAlignment.Left;
-        _historyPage.Children.Add(_manageHistoryButton);
         _historyPausedPanel.Children.Add(_historyPausedText);
         _historyPausedPanel.Children.Add(_historyResumeButton);
         _historyResumeButton.Click += (_, _) => _pauseCaptureToggle.IsOn = false;
@@ -1456,6 +1562,8 @@ public sealed class MainWindow : Window
         _historyPage.Children.Add(BuildHistorySearchPanel());
         _historyListView.SelectionMode = ListViewSelectionMode.Single;
         _historyListView.HorizontalAlignment = HorizontalAlignment.Stretch;
+        // Constrain the virtualized list independently from the outer page scroll.
+        _historyListView.MaxHeight = 430;
         _historyListView.SelectionChanged += (_, _) =>
         {
             if (_historyListView.SelectedItem is ListViewItem { Tag: HistoryItemViewModel item })
@@ -1481,9 +1589,211 @@ public sealed class MainWindow : Window
         _exportHistoryItem.Click += async (_, _) => await ExportHistoryAsync();
         _importHistoryItem.Click += async (_, _) => await ImportHistoryAsync();
         _registerFromHistoryButton.HorizontalAlignment = HorizontalAlignment.Left;
-        _historyPage.Children.Add(_registerFromHistoryButton);
         _historyPage.Children.Add(_historySearchStatusText);
-        _historyPage.Children.Add(Card(_historyListHost, new Thickness(8, 8, 8, 10)));
+        BuildHistoryDetailPanel();
+        _historyMasterBorder = Card(_historyListHost, new Thickness(4, 4, 4, 8));
+        _historyDetailBorder = Card(_historyDetailPanel, new Thickness(16));
+        _historyLayoutGrid.Children.Add(_historyMasterBorder);
+        _historyLayoutGrid.Children.Add(_historyDetailBorder);
+        _historyPage.Children.Add(_historyLayoutGrid);
+        LayoutHistoryAndSnippetPanels(SettingsPageMaxWidth);
+    }
+
+    private void BuildHistoryDetailPanel()
+    {
+        TrackDescriptionText(_historyDetailMeta, _historyCopyStatus);
+        _historyDetailTitle.Text = _runtime.Translate("HistoryDetailTitle");
+        _historyDetailTitle.TextWrapping = TextWrapping.Wrap;
+        _historyDetailMeta.TextWrapping = TextWrapping.Wrap;
+        _historyDetailText.HorizontalAlignment = HorizontalAlignment.Stretch;
+        ScrollViewer.SetVerticalScrollBarVisibility(_historyDetailText, ScrollBarVisibility.Auto);
+        SetAutomationId(_historyDetailText, "HistoryDetailPreview");
+        SetAutomationId(_historyCopyButton, "HistoryCopyButton");
+        SetAutomationId(_historyPinButton, "HistoryPinButton");
+        SetAutomationId(_historyMoreButton, "HistoryMoreButton");
+        AutomationProperties.SetLiveSetting(_historyCopyStatus, AutomationLiveSetting.Polite);
+
+        _historyCopyButton.Click += async (_, _) =>
+        {
+            if (_historyCopyPending || _historyDetailItem is not { } current || !CanActOnSelectedHistory(current.Id))
+                return;
+            _historyCopyPending = true;
+            _historyCopyButton.IsEnabled = false;
+            var version = _runtime.ProtectedAccessVersion;
+            try
+            {
+                var copied = await _runtime.CopyHistoryItemAsync(current.Id);
+                if (_runtime.CanUseProtectedData(version) && _historyDetailItem?.Id == current.Id)
+                    _historyCopyStatus.Text = _runtime.Translate(copied ? "ImagePreviewFeedbackCopy" : "HistoryCopyFailed");
+            }
+            finally
+            {
+                _historyCopyPending = false;
+                UpdateHistoryDetail();
+            }
+        };
+        _historyPinButton.Click += (_, _) =>
+        {
+            if (_historyDetailItem is { } current && CanActOnSelectedHistory(current.Id))
+                _runtime.TogglePinnedHistoryItem(current.Id);
+        };
+        SetCommandButton(_historyCopyButton, "\uE8C8", _runtime.Translate("Copy"));
+        if (Application.Current.Resources["AccentButtonStyle"] is Style accent)
+            _historyCopyButton.Style = accent;
+        SetCommandButton(_historyMoreButton, "\uE712", _runtime.Translate("PasteOptions"));
+        _historyDetailActionGrid.Children.Add(_historyCopyButton);
+        _historyDetailActionGrid.Children.Add(_historyPinButton);
+        _historyDetailActionGrid.Children.Add(_registerFromHistoryButton);
+        _historyDetailActionGrid.Children.Add(_historyMoreButton);
+        _historyDetailPanel.Children.Add(_historyDetailTitle);
+        _historyDetailPanel.Children.Add(_historyDetailMeta);
+        _historyDetailPanel.Children.Add(_historyDetailText);
+        _historyDetailPanel.Children.Add(_historyDetailImage);
+        _historyDetailPanel.Children.Add(_historyDetailActionGrid);
+        _historyDetailPanel.Children.Add(_historyCopyStatus);
+    }
+
+    private void UpdateHistoryDetail()
+    {
+        var item = _historyListView.SelectedItem is ListViewItem { Tag: HistoryItemViewModel selected }
+            && CanActOnSelectedHistory(selected.Id) ? selected : null;
+        _historyDetailTitle.Text = _runtime.Translate("HistoryDetailTitle");
+        AutomationProperties.SetName(_historyDetailText, _runtime.Translate("HistoryDetailTitle"));
+        SetCommandButton(_historyCopyButton, "\uE8C8", _runtime.Translate("Copy"));
+        SetCommandButton(_historyMoreButton, "\uE712", _runtime.Translate("PasteOptions"));
+        SetCommandButton(_historyPinButton, item is not null && _runtime.IsHistoryPinned(item.Id) ? "\uE77A" : "\uE718",
+            _runtime.Translate(item is not null && _runtime.IsHistoryPinned(item.Id) ? "UnpinHistory" : "PinHistory"));
+        _historyCopyButton.IsEnabled = item is not null && !_historyCopyPending;
+        _historyPinButton.IsEnabled = _historyMoreButton.IsEnabled = item is not null;
+        if (!ReferenceEquals(item, _historyDetailItem))
+        {
+            _historyDetailItem = item;
+            _historyCopyStatus.Text = string.Empty;
+            _historyDetailImage.Content = null;
+            _historyMoreButton.Flyout = null;
+            _historyDetailMeta.Text = item is null ? string.Empty : $"{item.FormatSummary}  ·  {item.CapturedAtText}";
+            _historyDetailText.Text = item is not null && FindDisplayedHistoryItem(item.Id) is { } snapshot
+                ? _runtime.GetHistoryDetailDisplayText(snapshot, item.Preview) : string.Empty;
+            if (item is not null)
+            {
+                var diskOnly = _historySearchMatches is not null && _runtime.History.Find(item.Id) is null;
+                _historyMoreButton.Flyout = CreateHistoryContextFlyout(item.Id, diskOnly);
+                if (item.IsImage)
+                    _historyDetailImage.Content = HistoryPreviewSlot(item, 200, 120, diskOnly);
+            }
+        }
+        _historyDetailImage.Visibility = item?.IsImage == true ? Visibility.Visible : Visibility.Collapsed;
+        _historyDetailText.Visibility = item?.IsImage == true ? Visibility.Collapsed : Visibility.Visible;
+        _historyDetailActionGrid.Visibility = item is null ? Visibility.Collapsed : Visibility.Visible;
+        _historyDetailText.PlaceholderText = _runtime.Translate(_runtime.RequiresHistoryAccessUnlock ? "UnlockHistoryAccess" : "HistoryDetailEmpty");
+    }
+
+    private void LayoutHistoryAndSnippetPanels(double width)
+    {
+        // Stack below the list at compact widths. Avoid hiding the selected item or moving keyboard focus.
+        var compact = width < 700;
+        var cols = width < 440 || (!compact && width < 820) ? 1 : 2;
+        if (_historyAdaptiveLayout == (compact, cols)) return;
+        _historyAdaptiveLayout = (compact, cols);
+        if (_historyMasterBorder is not null && _historyDetailBorder is not null)
+        {
+            _historyLayoutGrid.ColumnDefinitions.Clear();
+            _historyLayoutGrid.RowDefinitions.Clear();
+            _historyLayoutGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            if (compact)
+            {
+                _historyLayoutGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                _historyLayoutGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetColumn(_historyDetailBorder, 0);
+                Grid.SetRow(_historyDetailBorder, 1);
+                _historyListView.MaxHeight = 260;
+            }
+            else
+            {
+                _historyLayoutGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.9, GridUnitType.Star) });
+                Grid.SetColumn(_historyDetailBorder, 1);
+                Grid.SetRow(_historyDetailBorder, 0);
+                _historyListView.MaxHeight = 430;
+            }
+        }
+
+        LayoutHistoryToolbar(compact);
+        LayoutSnippetToolbar(compact);
+        _historyDetailActionGrid.ColumnDefinitions.Clear();
+        _historyDetailActionGrid.RowDefinitions.Clear();
+        for (int col = 0; col < cols; col++)
+            _historyDetailActionGrid.ColumnDefinitions.Add(new ColumnDefinition());
+        for (int rowIndex = 0; rowIndex < (4 + cols - 1) / cols; rowIndex++)
+            _historyDetailActionGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (int i = 0; i < _historyDetailActionGrid.Children.Count; i++)
+        {
+            var child = (FrameworkElement)_historyDetailActionGrid.Children[i];
+            child.HorizontalAlignment = HorizontalAlignment.Stretch;
+            Grid.SetColumn(child, i % cols);
+            Grid.SetRow(child, i / cols);
+        }
+    }
+
+    private void LayoutHistoryToolbar(bool compact)
+    {
+        _historySearchRow.ColumnDefinitions.Clear();
+        _historySearchRow.RowDefinitions.Clear();
+        _historySearchRow.ColumnDefinitions.Add(new ColumnDefinition());
+        if (compact)
+        {
+            _historySearchRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            _historySearchRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            _historySearchRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetRow(_advancedHistorySearchButton, 1);
+            Grid.SetColumn(_advancedHistorySearchButton, 0);
+            Grid.SetRow(_manageHistoryButton, 2);
+            Grid.SetColumn(_manageHistoryButton, 0);
+        }
+        else
+        {
+            _historySearchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _historySearchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetRow(_advancedHistorySearchButton, 0);
+            Grid.SetColumn(_advancedHistorySearchButton, 1);
+            Grid.SetRow(_manageHistoryButton, 0);
+            Grid.SetColumn(_manageHistoryButton, 2);
+        }
+    }
+
+    private void LayoutSnippetToolbar(bool compact)
+    {
+        _snippetToolbarGrid.ColumnDefinitions.Clear();
+        _snippetToolbarGrid.RowDefinitions.Clear();
+        _snippetToolbarGrid.ColumnDefinitions.Add(new ColumnDefinition());
+        if (compact)
+        {
+            for (int i = 0; i < 4; i++)
+                _snippetToolbarGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetRow(_newSnippetButton, 0);
+            Grid.SetRow(_snippetSearchHost, 1);
+            Grid.SetRow(_importSnippetsButton, 2);
+            Grid.SetRow(_exportSnippetsButton, 3);
+            Grid.SetColumn(_newSnippetButton, 0);
+            Grid.SetColumn(_snippetSearchHost, 0);
+            Grid.SetColumn(_importSnippetsButton, 0);
+            Grid.SetColumn(_exportSnippetsButton, 0);
+        }
+        else
+        {
+            _snippetToolbarGrid.ColumnDefinitions.Clear();
+            _snippetToolbarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _snippetToolbarGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            _snippetToolbarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _snippetToolbarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetRow(_newSnippetButton, 0);
+            Grid.SetRow(_snippetSearchHost, 0);
+            Grid.SetRow(_importSnippetsButton, 0);
+            Grid.SetRow(_exportSnippetsButton, 0);
+            Grid.SetColumn(_newSnippetButton, 0);
+            Grid.SetColumn(_snippetSearchHost, 1);
+            Grid.SetColumn(_importSnippetsButton, 2);
+            Grid.SetColumn(_exportSnippetsButton, 3);
+        }
     }
 
     private void BuildHistorySettingsPage()
@@ -1495,7 +1805,7 @@ public sealed class MainWindow : Window
             toggle.Toggled += async (_, _) => await SaveHistoryOptionsAsync();
         }
 
-        _historySettingsPage.Children.Add(SettingCard("\uE769", "PauseCapture", "PauseCaptureDescription", _pauseCaptureToggle));
+        _historySettingsPage.Children.Add(SettingCard("PauseCapture", "PauseCaptureDescription", _pauseCaptureToggle, showDescription: true));
         _historySettingsPage.Children.Add(BuildExcludedCaptureApplicationsCard());
         _clipboardCaptureDelayBox.Width = 180;
         foreach (var delay in new[] { 0, 50, 100, 150, 250, 500, 1000 })
@@ -1504,10 +1814,10 @@ public sealed class MainWindow : Window
         }
 
         _clipboardCaptureDelayBox.SelectionChanged += (_, _) => ChangeClipboardCaptureDelay();
-        _historySettingsPage.Children.Add(SettingCard("\uE916", "ClipboardCaptureDelay", "ClipboardCaptureDelayDescription", _clipboardCaptureDelayBox));
+        _historySettingsPage.Children.Add(SettingCard("ClipboardCaptureDelay", "ClipboardCaptureDelayDescription", _clipboardCaptureDelayBox));
         _historySettingsPage.Children.Add(SectionHeader("HistoryStorageSection"));
-        _historySettingsPage.Children.Add(SettingCard("\uE72E", "PersistHistory", "PersistHistoryDescription", _persistHistoryToggle));
-        _historySettingsPage.Children.Add(SettingCard("\uE8FD", "SaveHistorySourceMetadata", "SaveHistorySourceMetadataDescription", _saveSourceMetadataToggle));
+        _historySettingsPage.Children.Add(SettingCard("PersistHistory", "PersistHistoryDescription", _persistHistoryToggle, showDescription: true, summaryKey: "PersistHistorySummary"));
+        _historySettingsPage.Children.Add(SettingCard("SaveHistorySourceMetadata", "SaveHistorySourceMetadataDescription", _saveSourceMetadataToggle, showDescription: true, summaryKey: "SourceMetadataSummary"));
         _maxHistoryItemsBox.Width = 180;
         foreach (var count in new[] { 50, 100, 200, 500, 1000 })
         {
@@ -1515,27 +1825,27 @@ public sealed class MainWindow : Window
         }
 
         _maxHistoryItemsBox.SelectionChanged += async (_, _) => await ChangeMaxHistoryItemsAsync();
-        _historySettingsPage.Children.Add(SettingCard("\uE81C", "MaxHistoryItems", "MaxHistoryItemsDescription", _maxHistoryItemsBox));
+        _historySettingsPage.Children.Add(SettingCard("MaxHistoryItems", "MaxHistoryItemsDescription", _maxHistoryItemsBox));
         _historySettingsPage.Children.Add(SectionHeader("HistoryDisplayLockSection"));
         _historySettingsPage.Children.Add(BuildHistoryAccessLockCard());
-        var maskControls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
+        var maskControls = SettingActionPanel(460);
         maskControls.Children.Add(_maskDefinitionsButton);
         maskControls.Children.Add(ToggleActionHost(_maskSensitiveContentToggle, "MaskSensitiveContent", "MaskSensitiveContentDescription"));
         _maskDefinitionsButton.Click += (_, _) => ToggleMaskDefinitionsPanel();
-        _historySettingsPage.Children.Add(SettingCard("\uE8D7", "MaskSensitiveContent", "MaskSensitiveContentDescription", maskControls));
+        _historySettingsPage.Children.Add(SettingCard("MaskSensitiveContent", "MaskSensitiveContentDescription", maskControls, showDescription: true, summaryKey: "MaskPreviewSummary"));
         _historySettingsPage.Children.Add(BuildMaskDefinitionsPanel());
     }
 
     private UIElement BuildDiagnosticLoggingCard()
     {
         _diagnosticLoggingToggle.Toggled += (_, _) => SaveDiagnosticLogging();
-        var diagnosticControls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
+        var diagnosticControls = SettingActionPanel(600);
         _openLogsButton.Click += (_, _) => _runtime.OpenDiagnosticLogDirectory();
         _clearLogsButton.Click += async (_, _) => await ConfirmAndClearLogsAsync();
         diagnosticControls.Children.Add(_openLogsButton);
         diagnosticControls.Children.Add(_clearLogsButton);
         diagnosticControls.Children.Add(ToggleActionHost(_diagnosticLoggingToggle, "DiagnosticLogging", "DiagnosticLoggingDescription"));
-        return SettingCard("\uE946", "DiagnosticLogging", "DiagnosticLoggingDescription", diagnosticControls);
+        return SettingCard("DiagnosticLogging", "DiagnosticLoggingDescription", diagnosticControls, showDescription: true, summaryKey: "DiagnosticLoggingSummary");
     }
 
     private UIElement BuildExcludedCaptureApplicationsCard()
@@ -1544,7 +1854,7 @@ public sealed class MainWindow : Window
         _excludedCaptureAppsBox.TextWrapping = TextWrapping.NoWrap;
         _excludedCaptureAppsBox.MinHeight = 92;
         _excludedCaptureAppsBox.MaxHeight = 160;
-        _excludedCaptureAppsBox.Width = 420;
+        _excludedCaptureAppsBox.MaxWidth = 420;
         _excludedCaptureAppsBox.HorizontalAlignment = HorizontalAlignment.Stretch;
         ScrollViewer.SetVerticalScrollBarVisibility(_excludedCaptureAppsBox, ScrollBarVisibility.Auto);
         ScrollViewer.SetHorizontalScrollBarVisibility(_excludedCaptureAppsBox, ScrollBarVisibility.Auto);
@@ -1566,6 +1876,8 @@ public sealed class MainWindow : Window
         _excludedCaptureAppsStatusText.VerticalAlignment = VerticalAlignment.Center;
         _excludedCaptureAppsStatusText.TextAlignment = TextAlignment.Right;
 
+        _excludedCaptureAppsEditorPanel.Children.Add(DescriptionText("ExcludedAppsInputHint", fontSize: 12, wrapping: TextWrapping.Wrap));
+        AttachSettingDetails(_excludedCaptureAppsBox, "ExcludedCaptureApplicationsDescription");
         _excludedCaptureAppsEditorPanel.Children.Add(_excludedCaptureAppsBox);
         _excludedCaptureAppsEditorPanel.Children.Add(_saveExcludedCaptureAppsButton);
 
@@ -1593,7 +1905,7 @@ public sealed class MainWindow : Window
             }
         };
 
-        return SettingCard("\uE71F", "ExcludedCaptureApplications", "ExcludedCaptureApplicationsDescription", controls);
+        return SettingCard("ExcludedCaptureApplications", "ExcludedCaptureApplicationsDescription", controls);
     }
 
     private UIElement BuildHistoryAccessLockCard()
@@ -1614,7 +1926,7 @@ public sealed class MainWindow : Window
             UpdateHistoryAccessLockUi();
         };
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
+        var buttons = SettingActionPanel(760);
         buttons.Children.Add(_historyAccessLockPinButton);
         buttons.Children.Add(_historyAccessLockNowButton);
         buttons.Children.Add(ToggleActionHost(_historyAccessLockToggle, "HistoryAccessLock", "HistoryAccessLockDescription"));
@@ -1632,7 +1944,7 @@ public sealed class MainWindow : Window
         controls.Children.Add(buttons);
         _historyAccessLockResetButton.HorizontalAlignment = HorizontalAlignment.Right;
         controls.Children.Add(_historyAccessLockResetButton);
-        return SettingCard("\uE72E", "HistoryAccessLock", "HistoryAccessLockDescription", controls);
+        return SettingCard("HistoryAccessLock", "HistoryAccessLockDescription", controls, showDescription: true, summaryKey: "HistoryPinSummary");
     }
 
     private UIElement BuildDataDirectoryCard()
@@ -1645,7 +1957,7 @@ public sealed class MainWindow : Window
         _dataDirectoryText.TextWrapping = TextWrapping.Wrap;
         _dataDirectoryText.TextAlignment = TextAlignment.Right;
         _dataDirectoryText.MaxWidth = 420;
-        var dataDirectoryButtons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
+        var dataDirectoryButtons = SettingActionPanel(600);
         _openDataDirectoryButton.Click += (_, _) => _runtime.OpenDataDirectory();
         _changeDataDirectoryButton.Click += async (_, _) => await ChangeDataDirectoryAsync();
         _resetDataDirectoryButton.Click += async (_, _) => await ResetDataDirectoryAsync();
@@ -1654,7 +1966,7 @@ public sealed class MainWindow : Window
         dataDirectoryButtons.Children.Add(_resetDataDirectoryButton);
         dataDirectoryControls.Children.Add(_dataDirectoryText);
         dataDirectoryControls.Children.Add(dataDirectoryButtons);
-        return SettingCard("\uE8B7", "DataDirectory", "DataDirectoryDescription", dataDirectoryControls);
+        return SettingCard("DataDirectory", "DataDirectoryDescription", dataDirectoryControls, showDescription: true, summaryKey: "DataDirectoryRestartSummary");
     }
 
     private UIElement BuildHistorySearchPanel()
@@ -1699,17 +2011,17 @@ public sealed class MainWindow : Window
 
         BuildHistoryAdvancedSearchPanel();
 
-        var row = new StackPanel { Spacing = 8 };
-        row.Children.Add(_historySearchHost);
+        _historySearchRow.Children.Add(_historySearchHost);
         _advancedHistorySearchButton.HorizontalAlignment = HorizontalAlignment.Left;
-        row.Children.Add(_advancedHistorySearchButton);
+        _historySearchRow.Children.Add(_advancedHistorySearchButton);
+        _historySearchRow.Children.Add(_manageHistoryButton);
 
         return new StackPanel
         {
             Spacing = 8,
             Children =
             {
-                row,
+                _historySearchRow,
                 _historyAdvancedSearchPanel
             }
         };
@@ -1779,7 +2091,7 @@ public sealed class MainWindow : Window
         prefixRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var prefixTexts = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
         prefixTexts.Children.Add(LocalizedText("MaskVisiblePrefixLength", fontWeight: Microsoft.UI.Text.FontWeights.SemiBold));
-        prefixTexts.Children.Add(DescriptionText("MaskSensitiveContentDescription", fontSize: 12, wrapping: TextWrapping.Wrap));
+        AttachSettingDetails(_maskPrefixBox, "MaskPrefixHelp");
         prefixRow.Children.Add(prefixTexts);
         Grid.SetColumn(_maskPrefixBox, 1);
         prefixRow.Children.Add(_maskPrefixBox);
@@ -1839,14 +2151,16 @@ public sealed class MainWindow : Window
         actionRow.Children.Add(_maskDefinitionsSaveButton);
 
         _maskDefinitionsPanel.Children.Add(prefixRow);
-        _maskDefinitionsPanel.Children.Add(LocalizedText("MaskRuleOptions", fontWeight: Microsoft.UI.Text.FontWeights.SemiBold));
-        _maskDefinitionsPanel.Children.Add(DescriptionText("MaskRuleOptionsDescription", fontSize: 12, wrapping: TextWrapping.Wrap));
+        var ruleHeading = LocalizedText("MaskRuleOptions", fontWeight: Microsoft.UI.Text.FontWeights.SemiBold);
+        AttachSettingDetails(ruleHeading, "MaskRuleOptionsDescription");
+        _maskDefinitionsPanel.Children.Add(ruleHeading);
         _maskDefinitionsPanel.Children.Add(BuildMaskRuleOptions());
         _maskDefinitionsPanel.Children.Add(LocalizedText("MaskPatternDefinitions", fontWeight: Microsoft.UI.Text.FontWeights.SemiBold));
-        _maskDefinitionsPanel.Children.Add(DescriptionText("MaskDefinitionsDescription", fontSize: 12, wrapping: TextWrapping.Wrap));
+        _maskDefinitionsPanel.Children.Add(DescriptionText("MaskPatternInputHint", fontSize: 12, wrapping: TextWrapping.Wrap));
+        AttachSettingDetails(_maskPatternsBox, "MaskDefinitionsDescription");
         _maskDefinitionsPanel.Children.Add(_maskPatternsBox);
         _maskDefinitionsPanel.Children.Add(LocalizedText("MaskTestText", fontWeight: Microsoft.UI.Text.FontWeights.SemiBold));
-        _maskDefinitionsPanel.Children.Add(DescriptionText("MaskTestDescription", fontSize: 12, wrapping: TextWrapping.Wrap));
+        AttachSettingDetails(_maskTestBox, "MaskTestDescription");
         _maskDefinitionsPanel.Children.Add(_maskTestBox);
         _maskDefinitionsPanel.Children.Add(_maskTestResultText);
         _maskDefinitionsPanel.Children.Add(_maskDefinitionsErrorText);
@@ -1938,9 +2252,8 @@ public sealed class MainWindow : Window
         labelBlock.VerticalAlignment = VerticalAlignment.Center;
         row.Children.Add(labelBlock);
 
-        var description = DescriptionText("MaskDefinitionsDescription", fontSize: 12, wrapping: TextWrapping.Wrap);
-        Grid.SetColumn(description, 1);
-        row.Children.Add(description);
+        AttachSettingDetails(labelBlock, "MaskDefinitionsDescription");
+        AttachSettingDetails(_maskCustomPatternToggle, "MaskDefinitionsDescription");
 
         AutomationProperties.SetName(_maskCustomPatternToggle, label);
         ToolTipService.SetToolTip(_maskCustomPatternToggle, label);
@@ -2296,14 +2609,21 @@ public sealed class MainWindow : Window
     {
         var locked = _runtime.RequiresHistoryAccessUnlock;
         var hasHistory = !locked && _runtime.AvailableHistoryCount > 0;
-        _registerFromHistoryButton.IsEnabled = !locked
-            && _selectedHistoryId is not null
+        _registerFromHistoryButton.IsEnabled = _selectedHistoryId is not null
+            && CanActOnSelectedHistory(_selectedHistoryId)
             && !string.IsNullOrWhiteSpace(FindDisplayedHistoryItem(_selectedHistoryId)?.Text);
         _registerFromHistoryButton.Visibility = Visibility.Visible;
         _exportHistoryItem.IsEnabled = hasHistory;
         _clearHistoryItem.IsEnabled = hasHistory;
         _importHistoryItem.IsEnabled = !locked;
+        UpdateHistoryDetail();
     }
+
+    private bool CanActOnSelectedHistory(string id) =>
+        !_historySearchPending && !_runtime.RequiresHistoryAccessUnlock
+        && _historyListView.SelectedItem is ListViewItem { Tag: HistoryItemViewModel item }
+        && string.Equals(item.Id, id, StringComparison.Ordinal)
+        && FindDisplayedHistoryItem(id) is not null;
 
     private ClipboardSnapshot? FindDisplayedHistoryItem(string id) =>
         _historySearchMatches?.FirstOrDefault(item => string.Equals(item.Id, id, StringComparison.Ordinal))
@@ -2530,13 +2850,14 @@ public sealed class MainWindow : Window
         var hasQuery = !string.IsNullOrWhiteSpace(_historySearchQuery);
         _historySearchStatusText.Text = hasQuery
             ? string.Format(_runtime.Translate("SearchResults"), BuildHistorySearchStatusLabel())
-            : string.Empty;
-        if (hasQuery && _historySearchMatches is { } matches)
+            : _runtime.RequiresHistoryAccessUnlock ? string.Empty
+                : string.Format(_runtime.Translate("QuickMenuItemCount"), _runtime.AvailableHistoryCount.ToString("N0"));
+        if (hasQuery && _historySearchMatches is { } matches && !_runtime.RequiresHistoryAccessUnlock)
         {
             _historySearchStatusText.Text += $" ({matches.Count:N0})";
         }
 
-        _historySearchStatusText.Visibility = hasQuery ? Visibility.Visible : Visibility.Collapsed;
+        _historySearchStatusText.Visibility = _runtime.RequiresHistoryAccessUnlock ? Visibility.Collapsed : Visibility.Visible;
         if (!syncControls)
         {
             return;
@@ -2645,7 +2966,6 @@ public sealed class MainWindow : Window
             Spacing = 10,
             Children =
             {
-                _snippetSearchHost,
                 _snippetTree
             }
         };
@@ -2659,7 +2979,10 @@ public sealed class MainWindow : Window
         {
             _newSnippetButton.Style = accentButtonStyle;
         }
-        _snippetPage.Children.Add(_newSnippetButton);
+        _snippetToolbarGrid.Children.Add(_newSnippetButton);
+        _snippetToolbarGrid.Children.Add(_importSnippetsButton);
+        _snippetToolbarGrid.Children.Add(_exportSnippetsButton);
+        _snippetPage.Children.Add(_snippetToolbarGrid);
         _snippetLayoutGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
         _snippetLayoutGrid.ColumnDefinitions.Add(new ColumnDefinition());
         _snippetTree.SelectionMode = TreeViewSelectionMode.Single;
@@ -2703,7 +3026,9 @@ public sealed class MainWindow : Window
                 SetSelectedSnippetFolder(folder);
             }
         };
-        _snippetLayoutGrid.Children.Add(Card(BuildSnippetListPanel()));
+        _snippetLayoutGrid.Children.Add(Card(BuildSnippetListPanel(), new Thickness(8)));
+        _snippetToolbarGrid.Children.Add(_snippetSearchHost);
+        _snippetTree.MaxHeight = 430;
 
         var details = new StackPanel { Spacing = 12 };
         var detailsHeader = new Grid { ColumnSpacing = 12 };
@@ -2712,11 +3037,6 @@ public sealed class MainWindow : Window
         _snippetSelectionTitleText.TextWrapping = TextWrapping.Wrap;
         _snippetSelectionTitleText.VerticalAlignment = VerticalAlignment.Center;
         detailsHeader.Children.Add(_snippetSelectionTitleText);
-        var snippetDataActions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
-        snippetDataActions.Children.Add(_exportSnippetsButton);
-        snippetDataActions.Children.Add(_importSnippetsButton);
-        Grid.SetColumn(snippetDataActions, 1);
-        detailsHeader.Children.Add(snippetDataActions);
         details.Children.Add(detailsHeader);
         _snippetPreviewBox.IsReadOnly = true;
         _snippetPreviewBox.AcceptsReturn = true;
@@ -2728,7 +3048,15 @@ public sealed class MainWindow : Window
         ScrollViewer.SetVerticalScrollBarVisibility(_snippetPreviewBox, ScrollBarVisibility.Auto);
         details.Children.Add(_snippetSelectionMetaText);
         details.Children.Add(_snippetPreviewBox);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
+        var buttons = new Grid { ColumnSpacing = 8, RowSpacing = 8, HorizontalAlignment = HorizontalAlignment.Stretch };
+        buttons.ColumnDefinitions.Add(new ColumnDefinition());
+        buttons.ColumnDefinitions.Add(new ColumnDefinition());
+        buttons.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        buttons.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetColumn(_saveSnippetButton, 1);
+        Grid.SetRow(_deleteSnippetButton, 1);
+        Grid.SetColumnSpan(_deleteSnippetButton, 2);
+        _copySnippetButton.HorizontalAlignment = _saveSnippetButton.HorizontalAlignment = _deleteSnippetButton.HorizontalAlignment = HorizontalAlignment.Stretch;
         _newSnippetButton.Click += async (_, _) => await OpenSnippetEditorAsync(null, _selectedSnippetFolder, string.Empty, string.Empty);
         _saveSnippetButton.Click += async (_, _) =>
         {
@@ -2755,8 +3083,10 @@ public sealed class MainWindow : Window
         _deleteSnippetButton.Click += async (_, _) => await ConfirmAndDeleteSelectedSnippetAsync();
         _exportSnippetsButton.Click += async (_, _) => await ExportSnippetsAsync();
         _importSnippetsButton.Click += async (_, _) => await ImportSnippetsAsync();
-        buttons.Children.Add(_saveSnippetButton);
+        if (Application.Current.Resources["AccentButtonStyle"] is Style copyAccent)
+            _copySnippetButton.Style = copyAccent;
         buttons.Children.Add(_copySnippetButton);
+        buttons.Children.Add(_saveSnippetButton);
         buttons.Children.Add(_deleteSnippetButton);
         details.Children.Add(buttons);
         _snippetCopyStatus.TextWrapping = TextWrapping.Wrap;
@@ -2767,29 +3097,51 @@ public sealed class MainWindow : Window
         Grid.SetColumn(_snippetDetailsCard, 1);
         _snippetLayoutGrid.Children.Add(_snippetDetailsCard);
         _snippetPage.Children.Add(_snippetLayoutGrid);
+        _historyAdaptiveLayout = null;
+        LayoutHistoryAndSnippetPanels(SettingsPageMaxWidth);
     }
 
     private void BuildAboutPage()
     {
-        _aboutPage.Children.Add(PageHeader(_aboutHeaderText, _aboutDescriptionText));
+        // Identity is one visual group, not four equal data cards.
+        AutomationProperties.SetHeadingLevel(_aboutHeaderText, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
+        _aboutPage.Children.Add(_aboutHeaderText);
 
-        var info = new StackPanel { Spacing = 10 };
-        info.Children.Add(InfoRow("Product", "Clipton"));
-        info.Children.Add(InfoRow("Version", _runtime.AppVersion));
-        info.Children.Add(_runtime.PackageStatus == "Unpackaged"
-            ? InfoRow("Package", string.Empty, "PackageUnpackaged")
-            : InfoRow("Package", _runtime.PackageStatus));
-        info.Children.Add(InfoLinkRow("Author", AuthorUrl, AuthorUrl));
-        info.Children.Add(InfoLinkRow("StorePage", "Microsoft Store", MicrosoftStoreUrl));
-        _aboutPage.Children.Add(Card(info));
+        var identity = new Grid { ColumnSpacing = 16, Margin = new Thickness(0, 14, 0, 4) };
+        identity.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        identity.ColumnDefinitions.Add(new ColumnDefinition());
+        AutomationProperties.SetAccessibilityView(_aboutLogoImage, AccessibilityView.Raw);
+        identity.Children.Add(_aboutLogoImage);
+        var identityText = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        var appIdentity = new TextBlock { Text = "Clipton", FontSize = 24, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+        AutomationProperties.SetHeadingLevel(appIdentity, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
+        identityText.Children.Add(appIdentity);
+        var version = new Grid { ColumnSpacing = 8 };
+        version.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        version.ColumnDefinitions.Add(new ColumnDefinition());
+        version.Children.Add(DescriptionText("Version", wrapping: TextWrapping.Wrap));
+        var versionValue = new TextBlock { Text = _runtime.AppVersion, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+        Grid.SetColumn(versionValue, 1);
+        version.Children.Add(versionValue);
+        identityText.Children.Add(version);
+        // Keep the genuine package identity available without competing with app name/version.
+        var packageLabel = DescriptionText(_runtime.PackageStatus == "Unpackaged" ? "PackageDesktopSummary" : "PackageStoreSummary", fontSize: 12, wrapping: TextWrapping.Wrap);
+        AutomationProperties.SetHelpText(packageLabel, _runtime.PackageStatus);
+        ToolTipService.SetToolTip(packageLabel, _runtime.PackageStatus);
+        identityText.Children.Add(packageLabel);
+        Grid.SetColumn(identityText, 1);
+        identity.Children.Add(identityText);
+        _aboutPage.Children.Add(identity);
+
         _aboutPage.Children.Add(SectionHeader("AppUpdateSection"));
         _aboutPage.Children.Add(BuildStoreUpdateCard());
 
-        var documents = new StackPanel { Spacing = 10 };
-        documents.Children.Add(DescriptionText("LegalDescription",
-            fontSize: 14,
-            wrapping: TextWrapping.Wrap));
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left, Spacing = 8 };
+        _aboutPage.Children.Add(SectionHeader("InformationSupportSection"));
+        var documents = new StackPanel { Spacing = 9 };
+        documents.Children.Add(InfoLinkRow("Author", "ruhenheim.org", AuthorUrl));
+        documents.Children.Add(InfoLinkRow("StorePage", "Microsoft Store", MicrosoftStoreUrl));
+        documents.Children.Add(DescriptionText("LocalPrivacySummary", fontSize: 12, wrapping: TextWrapping.Wrap));
+        var buttons = SettingActionPanel(640, HorizontalAlignment.Left);
         _termsButton.Click += async (_, _) => await ShowLegalDocumentAsync("TermsOfUse", LegalDocuments.Terms, TermsUrl);
         _privacyButton.Click += async (_, _) => await ShowLegalDocumentAsync("PrivacyPolicy", LegalDocuments.Privacy, PrivacyUrl);
         _licensesButton.Click += async (_, _) => await ShowLegalDocumentAsync("ThirdPartyLicenses", LegalDocuments.ThirdPartyNotices, null);
@@ -2797,11 +3149,12 @@ public sealed class MainWindow : Window
         buttons.Children.Add(_privacyButton);
         buttons.Children.Add(_licensesButton);
         documents.Children.Add(buttons);
-        _aboutPage.Children.Add(Card(documents));
+        _aboutPage.Children.Add(FlatSettingsBlock(documents));
 
-        _exitApplicationButton.HorizontalAlignment = HorizontalAlignment.Left;
+        // Exit remains distinct from navigation and document links; existing confirmation is unchanged.
+        _aboutPage.Children.Add(RowSeparator(10));
         _exitApplicationButton.Click += async (_, _) => await ConfirmAndExitApplicationAsync();
-        _aboutPage.Children.Add(SettingCard("\uE7E8", "ExitApplication", "ExitApplicationDescription", _exitApplicationButton));
+        _aboutPage.Children.Add(SettingCard("ExitApplication", "ExitApplicationDescription", _exitApplicationButton));
     }
 
     private async Task ShowLegalDocumentAsync(string titleKey, string documentName, string? webUrl)
@@ -2851,27 +3204,19 @@ public sealed class MainWindow : Window
 
     private UIElement BuildStoreUpdateCard()
     {
-        var content = new Grid { ColumnSpacing = 14, VerticalAlignment = VerticalAlignment.Center };
-        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
-        content.ColumnDefinitions.Add(new ColumnDefinition());
-        var updateIcon = IconCircle("\uE895");
-        if (updateIcon is FrameworkElement updateIconElement)
-        {
-            updateIconElement.VerticalAlignment = VerticalAlignment.Top;
-        }
-
-        content.Children.Add(updateIcon);
-
         var body = new StackPanel { Spacing = 9 };
-        body.Children.Add(LocalizedText("StoreUpdate", fontWeight: Microsoft.UI.Text.FontWeights.SemiBold));
-        body.Children.Add(DescriptionText("StoreUpdateDescription", fontSize: 12, wrapping: TextWrapping.Wrap));
+        body.Children.Add(DescriptionText("StoreUpdateConsentSummary", fontSize: 12, wrapping: TextWrapping.Wrap));
 
-        var status = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+
+        var status = new Grid { ColumnSpacing = 8 };
+        status.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        status.ColumnDefinitions.Add(new ColumnDefinition());
         status.Children.Add(_storeUpdateProgressRing);
+        Grid.SetColumn(_storeUpdateStatusText, 1);
         status.Children.Add(_storeUpdateStatusText);
         body.Children.Add(status);
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left, Spacing = 8 };
+        var actions = SettingActionPanel(640, HorizontalAlignment.Left);
         _checkStoreUpdateButton.Click += async (_, _) =>
         {
             if (!_checkStoreUpdateButton.IsEnabled || !_checkStoreUpdateCooldown.TryEnter())
@@ -2902,29 +3247,15 @@ public sealed class MainWindow : Window
         actions.Children.Add(_changelogLinkButton);
         body.Children.Add(actions);
 
-        var autoCheckSeparator = new Border { Height = 1, Margin = new Thickness(0, 4, 0, 2), Background = RowSeparatorBrush() };
-        _rowSeparators.Add(autoCheckSeparator);
-        body.Children.Add(autoCheckSeparator);
-        var autoCheckRow = new Grid { ColumnSpacing = 12 };
-        autoCheckRow.ColumnDefinitions.Add(new ColumnDefinition());
-        autoCheckRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var autoCheckText = new StackPanel { Spacing = 2 };
-        autoCheckText.Children.Add(LocalizedText("AutoCheckStoreUpdates", fontWeight: Microsoft.UI.Text.FontWeights.SemiBold));
-        autoCheckText.Children.Add(DescriptionText("AutoCheckStoreUpdatesDescription", fontSize: 12, wrapping: TextWrapping.Wrap));
-        _autoCheckStoreUpdatesToggle.VerticalAlignment = VerticalAlignment.Center;
         _autoCheckStoreUpdatesToggle.IsEnabled = CanUseStoreUpdates;
         _autoCheckStoreUpdatesToggle.Toggled += (_, _) =>
         {
             if (_loading) return;
             _runtime.SetAutoCheckStoreUpdates(_autoCheckStoreUpdatesToggle.IsOn);
         };
-        Grid.SetColumn(_autoCheckStoreUpdatesToggle, 1);
-        autoCheckRow.Children.Add(autoCheckText);
-        autoCheckRow.Children.Add(_autoCheckStoreUpdatesToggle);
-        body.Children.Add(autoCheckRow);
+        body.Children.Add(SettingsRowContent("AutoCheckStoreUpdates", "AutoCheckStoreUpdatesDescription", _autoCheckStoreUpdatesToggle, false));
+        ApplySettingControlAutomation(_autoCheckStoreUpdatesToggle, "AutoCheckStoreUpdates", "AutoCheckStoreUpdatesDescription");
 
-        Grid.SetColumn(body, 1);
-        content.Children.Add(body);
         if (_runtime.StoreUpdateLastCheckedAt is { } lastChecked && !IsDebugStoreUpdateAvailableForced())
         {
             SetStoreUpdateStatus(
@@ -2939,66 +3270,45 @@ public sealed class MainWindow : Window
             SetStoreUpdateStatus("StoreUpdateStatusIdle", isBusy: false, canCheck: true, canInstall: false);
         }
 
-        return Card(content);
+        return FlatSettingsBlock(body);
     }
 
     private void BuildDonationPage()
     {
         _donationPage.Children.Add(PageHeader(_donationHeaderText, _donationDescriptionText));
 
-        var content = new StackPanel { Spacing = 14 };
-        content.Children.Add(DescriptionText("DonationSupportMessage",
-            fontSize: 14,
-            wrapping: TextWrapping.Wrap));
+        var content = new StackPanel { Spacing = 16 };
+        content.Children.Add(DescriptionText("DonationSupportMessage", fontSize: 14, wrapping: TextWrapping.Wrap));
 
-        var bannerImage = new Image
-        {
-            Source = new BitmapImage(new Uri(DonationBannerUrl)),
-            Width = 217,
-            Height = 60,
-            Stretch = Stretch.Uniform
-        };
         _donationFallbackText.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
-        _donationFallbackText.Padding = new Thickness(18, 12, 18, 12);
         _donationFallbackText.Text = _runtime.Translate("BuyMeACoffee");
-        bannerImage.ImageFailed += (_, _) => _donationButton.Content = _donationFallbackText;
-
-        _donationButton.Padding = new Thickness(0);
-        _donationButton.BorderThickness = new Thickness(0);
-        _donationButton.Background = new SolidColorBrush(Colors.Transparent);
         _donationButton.HorizontalAlignment = HorizontalAlignment.Left;
-        _donationButton.Content = bannerImage;
+        _donationButton.HorizontalContentAlignment = HorizontalAlignment.Center;
+        _donationButton.MaxWidth = 272;
+        _donationButton.MinHeight = 44;
         _donationButton.Click += (_, _) => OpenExternalUrl(DonationUrl);
         AutomationProperties.SetName(_donationButton, _runtime.Translate("BuyMeACoffee"));
+        AutomationProperties.SetHelpText(_donationButton, _runtime.Translate("DonationOpenBuyMeACoffee"));
         ToolTipService.SetToolTip(_donationButton, DonationUrl);
+        AutomationProperties.SetAccessibilityView(_donationImage, AccessibilityView.Raw);
+        _donationImage.ImageFailed += (_, _) => { _donationImageFailed = true; RefreshDonationButtonImage(); };
+        RefreshDonationButtonImage();
         content.Children.Add(_donationButton);
+        _donationPage.Children.Add(FlatSettingsBlock(content));
+    }
 
-        _donationLinkButton.Content = _runtime.Translate("DonationOpenBuyMeACoffee");
-        _donationLinkButton.Padding = new Thickness(0);
-        _donationLinkButton.HorizontalAlignment = HorizontalAlignment.Left;
-        AutomationProperties.SetName(_donationLinkButton, _runtime.Translate("DonationOpenBuyMeACoffee"));
-        ToolTipService.SetToolTip(_donationLinkButton, DonationUrl);
-        _donationLinkButton.Click += (_, _) => OpenExternalUrl(DonationUrl);
-
-        var urlText = TrackDescriptionText(new TextBlock
+    private void RefreshDonationButtonImage()
+    {
+        // The official local asset is used without tint or aspect-ratio changes.
+        // High contrast / missing file gets a fully native, readable text button.
+        var showImage = !_runtime.IsHighContrast && !_donationImageFailed && File.Exists(AppAssets.DonationImagePath);
+        if (showImage && _donationImage.Source is null)
         {
-            Text = DonationUrl,
-            FontSize = 12,
-            Foreground = DescriptionBrush(),
-            TextWrapping = TextWrapping.Wrap
-        });
-
-        content.Children.Add(new StackPanel
-        {
-            Spacing = 2,
-            Margin = new Thickness(1, -6, 0, 0),
-            Children =
-            {
-                _donationLinkButton,
-                urlText
-            }
-        });
-        _donationPage.Children.Add(Card(content));
+            _donationImage.Source = new BitmapImage(new Uri(AppAssets.DonationImagePath));
+        }
+        _donationButton.Padding = showImage ? new Thickness(0) : new Thickness(12, 6, 12, 6);
+        _donationButton.BorderThickness = showImage ? new Thickness(0) : new Thickness(1);
+        _donationButton.Content = showImage ? _donationImage : _donationFallbackText;
     }
 
     private static async void OpenExternalUrl(string url)
@@ -3327,9 +3637,14 @@ public sealed class MainWindow : Window
         _changelogLinkButton.Content = _runtime.Translate("OpenChangelog");
         AutomationProperties.SetName(_changelogLinkButton, _runtime.Translate("OpenChangelog"));
         var text = _runtime.Translate(_storeUpdateStatusKey);
-        _storeUpdateStatusText.Text = _storeUpdateStatusDetail is null
-            ? text
-            : string.Format(text, _storeUpdateStatusDetail);
+        var detail = _storeUpdateStatusDetail is null ? text : string.Format(text, _storeUpdateStatusDetail);
+        _storeUpdateStatusText.Text = _storeUpdateStatusKey == "StoreUpdateStatusFailed"
+            ? _runtime.Translate("StoreUpdateFailedSummary") : detail;
+        AutomationProperties.SetHelpText(_storeUpdateStatusText, detail);
+        ToolTipService.SetToolTip(_storeUpdateStatusText, detail);
+        ApplySettingDetails(_checkStoreUpdateButton, _storeUpdateStatusKey == "StoreUpdateStatusFailed"
+            ? $"{_runtime.Translate("StoreUpdateDescription")}\n{detail}"
+            : _runtime.Translate("StoreUpdateDescription"));
     }
 
     private void UpdateStoreUpdateButtons()
@@ -3490,7 +3805,8 @@ public sealed class MainWindow : Window
             return;
         }
 
-        if (_runtime.SetHotkey(hotkey))
+        var result = _runtime.ApplyHotkey(hotkey);
+        if (result == ShortcutInputResult.Valid)
         {
             RefreshTexts();
             return;
@@ -3498,7 +3814,9 @@ public sealed class MainWindow : Window
 
         await ShowMessageDialogAsync(
             _runtime.Translate("Hotkey"),
-            _runtime.Translate("HotkeyUnavailable"),
+            result is ShortcutInputResult.SaveFailed or ShortcutInputResult.RecoveryFailed
+                ? ShortcutValidationMessage(result, global: true)
+                : _runtime.Translate("HotkeyUnavailable"),
             _runtime.Translate("Close"));
         RefreshTexts();
     }
@@ -3506,7 +3824,7 @@ public sealed class MainWindow : Window
     private async Task ConfirmAndResetHotkeyAsync()
     {
         var defaultHotkey = HotkeyGesture.Default.ToString();
-        if (string.Equals(_runtime.Settings.Hotkey, defaultHotkey, StringComparison.OrdinalIgnoreCase))
+        if (!_runtime.HotkeyNeedsSave && string.Equals(_runtime.Settings.Hotkey, defaultHotkey, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
@@ -3522,6 +3840,7 @@ public sealed class MainWindow : Window
         }
 
         await TryApplyHotkeyAsync(defaultHotkey);
+        if (!_resetHotkeyButton.IsEnabled) _hotkeyBox.Focus(FocusState.Programmatic);
     }
 
     private async Task CaptureCustomHotkeyAsync()
@@ -3805,7 +4124,31 @@ public sealed class MainWindow : Window
     {
         var t = _runtime.Translate;
         _captureStatusText.Text = $"{t("PauseCapture")}: {t("ToggleOn")}";
+        AutomationProperties.SetName(_captureStatusPill, $"{_captureStatusText.Text} · {t("HistorySettings")}");
+        ToolTipService.SetToolTip(_captureStatusPill, t("HistorySettings"));
         UpdateNavigationPaneFooterVisibility();
+    }
+
+    private void NavigateToPauseCaptureSetting()
+    {
+        if (!_runtime.Settings.PauseCapture)
+        {
+            return;
+        }
+
+        // Navigation only: explicitly changing the switch is the action
+        // that resumes clipboard recording.
+        SelectPage(2);
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_selectedPageIndex != 2)
+            {
+                return;
+            }
+
+            _pauseCaptureToggle.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.0 });
+            _pauseCaptureToggle.Focus(FocusState.Programmatic);
+        });
     }
 
     private void ChangeQuickMenuTopLevelHistoryItems()
@@ -3833,15 +4176,29 @@ public sealed class MainWindow : Window
     private void UpdateDataDirectoryText()
     {
         var configured = _runtime.ConfiguredDataDirectory;
-        if (string.IsNullOrWhiteSpace(configured))
-        {
-            _dataDirectoryText.Text = $"{_runtime.Translate("DataDirectoryDefault")}\n{_runtime.DataDirectory}";
-            return;
-        }
+        var active = _runtime.DataDirectory;
+        var (target, pending, usesDefault) = DataDirectoryDisplayState(
+            configured, active, _runtime.DefaultDataDirectory, _dataDirectoryDefaultResetPending);
+        var status = _runtime.Translate(usesDefault ? "DataDirectoryDefault" : "DataDirectoryActiveCustom");
+        _dataDirectoryText.Text = pending ? $"{status} · {_runtime.Translate("DataDirectoryPendingSummary")}" : status;
+        var detail = pending ? $"{target}\n{string.Format(_runtime.Translate("DataDirectoryCurrent"), active)}" : active;
+        AutomationProperties.SetHelpText(_dataDirectoryText, detail);
+        ToolTipService.SetToolTip(_dataDirectoryText, detail);
+        AutomationProperties.SetHelpText(_openDataDirectoryButton, $"{_runtime.Translate("DataDirectoryDescription")}\n{detail}");
+        ToolTipService.SetToolTip(_openDataDirectoryButton, $"{_runtime.Translate("OpenFolder")}\n{detail}");
+    }
 
-        _dataDirectoryText.Text = string.Equals(configured, _runtime.DataDirectory, StringComparison.OrdinalIgnoreCase)
-            ? $"{_runtime.Translate("DataDirectoryCustom")}\n{configured}"
-            : $"{_runtime.Translate("DataDirectoryCustom")}\n{configured}\n{string.Format(_runtime.Translate("DataDirectoryCurrent"), _runtime.DataDirectory)}";
+    internal static (string Target, bool Pending, bool UsesDefault) DataDirectoryDisplayState(
+        string? configured, string active, string defaultDirectory, bool defaultSelectedThisSession)
+    {
+        var isDefault = string.IsNullOrWhiteSpace(configured);
+        var target = isDefault ? defaultDirectory : configured!;
+        // A launch-time override is already active, not a pending change.
+        // A confirmed selection of the default folder is pending until restart.
+        var pending = (!isDefault || defaultSelectedThisSession) &&
+            !string.Equals(target, active, StringComparison.OrdinalIgnoreCase);
+        var usesDefault = isDefault && (pending || string.Equals(target, active, StringComparison.OrdinalIgnoreCase));
+        return (target, pending, usesDefault);
     }
 
     private async Task ChangeDataDirectoryAsync()
@@ -3887,6 +4244,7 @@ public sealed class MainWindow : Window
         try
         {
             _runtime.SetConfiguredDataDirectory(path);
+            _dataDirectoryDefaultResetPending = string.IsNullOrWhiteSpace(_runtime.ConfiguredDataDirectory);
             UpdateDataDirectoryText();
             await ShowMessageDialogAsync(
                 _runtime.Translate("DataDirectoryChangedTitle"),
@@ -3915,6 +4273,9 @@ public sealed class MainWindow : Window
             return;
         }
 
+        _historySelectionRestoreId = null;
+        _selectedHistoryId = null;
+        _historyListView.SelectedItem = null;
         _runtime.ClearHistory();
     }
 
@@ -4006,11 +4367,14 @@ public sealed class MainWindow : Window
                 return;
             }
 
-            _runtime.RemoveHistoryItem(id);
+            if (string.Equals(_historySelectionRestoreId, id, StringComparison.Ordinal))
+                _historySelectionRestoreId = null;
             if (string.Equals(_selectedHistoryId, id, StringComparison.Ordinal))
             {
                 _selectedHistoryId = null;
+                _historyListView.SelectedItem = null;
             }
+            _runtime.RemoveHistoryItem(id);
 
             RefreshItems();
         }
@@ -4219,19 +4583,9 @@ public sealed class MainWindow : Window
         RefreshItems();
     }
 
-    private void ChangeQuickMenuShortcut(string action, ComboBox comboBox)
-    {
-        if (_loading || comboBox.SelectedItem is not ComboBoxItem selected || selected.Tag is not string shortcut)
-        {
-            return;
-        }
-
-        _runtime.SetQuickMenuShortcut(action, shortcut);
-    }
-
     private void RegisterSelectedHistory()
     {
-        if (_runtime.RequiresHistoryAccessUnlock || _selectedHistoryId is null) return;
+        if (_selectedHistoryId is null || !CanActOnSelectedHistory(_selectedHistoryId)) return;
         var item = FindDisplayedHistoryItem(_selectedHistoryId);
         if (string.IsNullOrWhiteSpace(item?.Text)) return;
         _ = OpenSnippetEditorAsync(null, "History", CreateSnippetName(item.Text), item.Text);
@@ -4914,9 +5268,9 @@ public sealed class MainWindow : Window
             Foreground = DescriptionBrush()
         });
 
-        var links = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var termsButton = new Button { Content = _runtime.Translate("TermsOfUse") };
-        var privacyButton = new Button { Content = _runtime.Translate("PrivacyPolicy") };
+        var links = new DialogActionRow { HorizontalAlignment = HorizontalAlignment.Left };
+        var termsButton = DialogActionRow.CreateAction(_runtime.Translate("TermsOfUse"));
+        var privacyButton = DialogActionRow.CreateAction(_runtime.Translate("PrivacyPolicy"));
         termsButton.Click += (_, _) => OpenExternalUrl(TermsUrl);
         privacyButton.Click += (_, _) => OpenExternalUrl(PrivacyUrl);
         links.Children.Add(termsButton);
@@ -4967,18 +5321,23 @@ public sealed class MainWindow : Window
         };
         if (critical && !_runtime.IsHighContrast)
         {
-            var colors = CriticalColors();
-            var style = new Style(typeof(Button))
-            {
-                BasedOn = Application.Current.Resources["DefaultButtonStyle"] as Style
-            };
-            style.Setters.Add(new Setter(Control.BackgroundProperty, new SolidColorBrush(colors.Hover)));
-            style.Setters.Add(new Setter(Control.BorderBrushProperty, new SolidColorBrush(colors.Border)));
-            style.Setters.Add(new Setter(Control.ForegroundProperty, new SolidColorBrush(colors.Text)));
-            dialog.PrimaryButtonStyle = style;
+            dialog.PrimaryButtonStyle = BuildCriticalDialogButtonStyle();
         }
 
         return await ShowContentDialogAsync(dialog, protectedVersion) == ContentDialogResult.Primary;
+    }
+
+    private Style BuildCriticalDialogButtonStyle()
+    {
+        var colors = CriticalColors();
+        var style = new Style(typeof(Button))
+        {
+            BasedOn = Application.Current.Resources["DefaultButtonStyle"] as Style
+        };
+        style.Setters.Add(new Setter(Control.BackgroundProperty, new SolidColorBrush(colors.Hover)));
+        style.Setters.Add(new Setter(Control.BorderBrushProperty, new SolidColorBrush(colors.Border)));
+        style.Setters.Add(new Setter(Control.ForegroundProperty, new SolidColorBrush(colors.Text)));
+        return style;
     }
 
     private async Task ShowHistoryImagePreviewAsync(HistoryItemViewModel item)
@@ -5484,13 +5843,17 @@ public sealed class MainWindow : Window
         // WinUI allows only one content dialog per XamlRoot. Keep the live editor
         // and its fields attached, and present the confirmation in the same dialog.
         var title = dialog.Title;
-        var keepEditing = new Button { Content = _runtime.Translate("KeepEditingSnippet") };
-        var discard = new Button { Content = _runtime.Translate("DiscardSnippetChanges") };
+        var keepEditing = DialogActionRow.CreateAction(_runtime.Translate("KeepEditingSnippet"));
+        var discard = DialogActionRow.CreateAction(_runtime.Translate("DiscardSnippetChanges"));
         SetAutomationId(keepEditing, "KeepEditingSnippetButton");
         SetAutomationId(discard, "DiscardSnippetChangesButton");
         if (Application.Current.Resources["AccentButtonStyle"] is Style accentButtonStyle)
         {
             keepEditing.Style = accentButtonStyle;
+        }
+        if (!_runtime.IsHighContrast)
+        {
+            discard.Style = BuildCriticalDialogButtonStyle();
         }
 
         var confirmation = new StackPanel
@@ -5500,10 +5863,9 @@ public sealed class MainWindow : Window
             Children =
             {
                 DescriptionText("DiscardSnippetChangesMessage", wrapping: TextWrapping.Wrap),
-                new StackPanel
+                new DialogActionRow
                 {
-                    Spacing = 8,
-                    Children = { keepEditing, discard }
+                    Children = { discard, keepEditing }
                 }
             }
         };
@@ -5785,39 +6147,54 @@ public sealed class MainWindow : Window
                 .Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
     }
 
-    private async Task<string?> PromptForHotkeyAsync()
-    {
-        if (_root.XamlRoot is null)
-        {
-            return null;
-        }
+    private Task<string?> PromptForHotkeyAsync() =>
+        PromptForShortcutAsync(null, "CaptureHotkey", _captureHotkeyButton);
 
-        _runtime.SuspendHotkey();
-        var captured = string.Empty;
-        var preview = new TextBox
+    private string ShortcutValidationMessage(ShortcutInputResult result, bool global = false, bool mask = false) =>
+        _runtime.Translate(result switch
         {
-            IsReadOnly = true,
+            ShortcutInputResult.SaveFailed => "ShortcutSaveFailed",
+            ShortcutInputResult.RecoveryFailed => "ShortcutRecoveryFailed",
+            ShortcutInputResult.Conflict => "ShortcutConflict",
+            _ => global ? "HotkeyInvalid" : mask ? "ShortcutMaskInvalid" : "ShortcutMenuInvalid"
+        });
+
+    private async Task<string?> PromptForShortcutAsync(string? action, string titleKey, Button opener)
+    {
+        if (_root.XamlRoot is null) return null;
+        var global = action is null;
+        var mask = action == nameof(QuickMenuShortcutSettings.ToggleMaskReveal);
+        var current = global ? _runtime.Settings.Hotkey : QuickMenuShortcutPolicy.Get(_runtime.Settings.QuickMenuShortcuts, action!);
+        var captured = string.Empty;
+        var acceptedByEnter = false;
+        var captureActive = false;
+        var preview = new Button
+        {
+            Content = current,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Center,
-            PlaceholderText = _runtime.Translate("CaptureHotkeyPrompt")
+            MinHeight = 48,
+            IsTabStop = true,
         };
+        SetAutomationId(preview, "ShortcutCaptureInput");
+        AutomationProperties.SetName(preview, _runtime.Translate("ShortcutCaptureInputLabel"));
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Text = string.Empty };
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        SetAutomationId(status, "ShortcutCaptureStatus");
+        var prompt = global ? _runtime.Translate("CaptureHotkeyPrompt") : _runtime.Translate(mask ? "ShortcutMaskInvalid" : "ShortcutMenuInvalid");
         var content = new StackPanel
         {
             Spacing = 12,
-            MinWidth = 420,
             Children =
             {
-                new TextBlock
-                {
-                    Text = _runtime.Translate("CaptureHotkeyPrompt"),
-                    TextWrapping = TextWrapping.Wrap
-                },
-                preview
+                new TextBlock { Text = prompt, TextWrapping = TextWrapping.Wrap },
+                preview,
+                status,
             }
         };
         var dialog = new ContentDialog
         {
-            Title = _runtime.Translate("CaptureHotkey"),
+            Title = _runtime.Translate(titleKey),
             Content = content,
             PrimaryButtonText = _runtime.Translate("Save"),
             CloseButtonText = _runtime.Translate("Cancel"),
@@ -5827,61 +6204,104 @@ public sealed class MainWindow : Window
             RequestedTheme = DialogTheme
         };
 
-        void CaptureKey(KeyRoutedEventArgs e)
+        void CaptureCandidate(string? candidate)
         {
-            e.Handled = true;
-            var hotkey = BuildHotkeyFromKeyEvent(e.Key);
-            if (hotkey is null)
+            var normalized = string.Empty;
+            var result = ShortcutInputResult.Invalid;
+            if (candidate is not null)
             {
-                preview.Text = _runtime.Translate("HotkeyInvalid");
-                dialog.IsPrimaryButtonEnabled = false;
-                captured = string.Empty;
-                return;
+                if (global)
+                {
+                    if (HotkeyGesture.TryParse(candidate, out var gesture) && (gesture.IsAvailableForNewAssignment() || string.Equals(gesture.ToString(), current, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        normalized = gesture.ToString();
+                        result = QuickMenuShortcutPolicy.ConflictsWithGlobal(_runtime.Settings.QuickMenuShortcuts, normalized)
+                            ? ShortcutInputResult.Conflict : ShortcutInputResult.Valid;
+                    }
+                }
+                else
+                    result = QuickMenuShortcutPolicy.Validate(_runtime.Settings.QuickMenuShortcuts, action!, candidate, _runtime.Settings.Hotkey, out normalized);
             }
 
-            preview.Text = hotkey;
-            captured = hotkey;
-            dialog.IsPrimaryButtonEnabled = true;
+            captured = result == ShortcutInputResult.Valid ? normalized : string.Empty;
+            preview.Content = candidate ?? current;
+            status.Text = result == ShortcutInputResult.Valid ? string.Empty : ShortcutValidationMessage(result, global, mask);
+            dialog.IsPrimaryButtonEnabled = result == ShortcutInputResult.Valid;
         }
 
-        content.KeyDown += (_, e) => CaptureKey(e);
-        preview.KeyDown += (_, e) => CaptureKey(e);
-        dialog.Opened += (_, _) => preview.Focus(FocusState.Programmatic);
+
+        void CaptureKey(KeyRoutedEventArgs e)
+        {
+            if (e.Key == VirtualKey.Tab) return;
+            if (e.Key == VirtualKey.Escape)
+            {
+                e.Handled = true;
+                dialog.Hide();
+                return;
+            }
+            if (e.Key == VirtualKey.Enter && !IsKeyDown(VirtualKey.Control)
+                && !IsKeyDown(VirtualKey.Menu) && !IsKeyDown(VirtualKey.Shift))
+            {
+                e.Handled = true;
+                if (dialog.IsPrimaryButtonEnabled)
+                {
+                    acceptedByEnter = true;
+                    dialog.Hide();
+                }
+                return;
+            }
+            e.Handled = true;
+            if (IsModifierKey(e.Key)) return;
+            CaptureCandidate(BuildShortcutFromKeyEvent(e.Key, global));
+        }
+
+        preview.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, e) => CaptureKey(e)), true);
+        // A button (not an editable textbox) accepts virtual keys without
+        // invoking an IME or copying the captured gesture to the clipboard.
+        dialog.Opened += (_, _) =>
+        {
+            _runtime.BeginShortcutCapture(CaptureCandidate);
+            captureActive = true;
+            preview.Focus(FocusState.Programmatic);
+        };
 
         try
         {
-            return await ShowContentDialogAsync(dialog) == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(captured)
-                ? captured
-                : null;
+            var result = await ShowContentDialogAsync(dialog);
+            return (result == ContentDialogResult.Primary || acceptedByEnter) && !string.IsNullOrEmpty(captured)
+                ? captured : null;
         }
         finally
         {
-            _runtime.RestoreHotkey();
+            if (captureActive) _runtime.EndShortcutCapture();
+            opener.Focus(FocusState.Programmatic);
         }
     }
 
-    private static string? BuildHotkeyFromKeyEvent(VirtualKey keyCode)
-    {
-        var parts = new List<string>();
-        if (IsKeyDown(VirtualKey.Control)) parts.Add("Ctrl");
-        if (IsKeyDown(VirtualKey.Shift)) parts.Add("Shift");
-        if (IsKeyDown(VirtualKey.Menu)) parts.Add("Alt");
+    private static bool IsModifierKey(VirtualKey key) => key is VirtualKey.Control or VirtualKey.Shift or VirtualKey.Menu
+        or VirtualKey.LeftControl or VirtualKey.RightControl or VirtualKey.LeftShift or VirtualKey.RightShift
+        or VirtualKey.LeftMenu or VirtualKey.RightMenu or VirtualKey.LeftWindows or VirtualKey.RightWindows;
 
+    private static string? BuildShortcutFromKeyEvent(VirtualKey keyCode, bool global)
+    {
+        var ctrl = IsKeyDown(VirtualKey.Control);
+        var shift = IsKeyDown(VirtualKey.Shift);
+        var alt = IsKeyDown(VirtualKey.Menu);
+        if (IsKeyDown(VirtualKey.LeftWindows) || IsKeyDown(VirtualKey.RightWindows)) return null;
+        if (!global && (shift || alt)) return null;
         var key = keyCode switch
         {
-            VirtualKey.Control or VirtualKey.Shift or VirtualKey.Menu or VirtualKey.LeftControl or VirtualKey.RightControl or VirtualKey.LeftShift or VirtualKey.RightShift or VirtualKey.LeftMenu or VirtualKey.RightMenu => null,
-            VirtualKey.Space => "Space",
+            VirtualKey.Space when global => "Space",
             >= VirtualKey.A and <= VirtualKey.Z => keyCode.ToString(),
-            >= VirtualKey.Number0 and <= VirtualKey.Number9 => ((char)('0' + (int)keyCode - (int)VirtualKey.Number0)).ToString(),
-            >= VirtualKey.F1 and <= VirtualKey.F24 => keyCode.ToString(),
+            >= VirtualKey.Number0 and <= VirtualKey.Number9 when global => ((char)('0' + (int)keyCode - (int)VirtualKey.Number0)).ToString(),
+            >= VirtualKey.F1 and <= VirtualKey.F24 when global => keyCode.ToString(),
             _ => null
         };
-
-        if (key is null || !parts.Any(part => part is "Ctrl" or "Alt"))
-        {
-            return null;
-        }
-
+        if (key is null || global && !ctrl && !alt) return null;
+        var parts = new List<string>();
+        if (ctrl) parts.Add("Ctrl");
+        if (shift) parts.Add("Shift");
+        if (alt) parts.Add("Alt");
         parts.Add(key);
         return string.Join("+", parts);
     }
@@ -6157,6 +6577,7 @@ public sealed class MainWindow : Window
         ApplyTitleBarTheme();
         ApplyWindowIcon();
         RefreshAppLogoImage();
+        RefreshDonationButtonImage();
         foreach (var card in _cards)
         {
             card.Background = CardBackground();
@@ -6166,6 +6587,10 @@ public sealed class MainWindow : Window
         foreach (var separator in _rowSeparators)
         {
             separator.Background = RowSeparatorBrush();
+        }
+        foreach (var separator in _sectionSeparators)
+        {
+            separator.Background = SectionSeparatorBrush();
         }
 
         RefreshThemeTextBrushes();
@@ -6196,6 +6621,7 @@ public sealed class MainWindow : Window
         _quickMenuPasteOptionsSearchIcon.Foreground = brush;
         _captureStatusText.Foreground = WarningBrush();
         _captureStatusIcon.Foreground = WarningBrush();
+        _captureStatusLinkIcon.Foreground = WarningBrush();
         if (_runtime.IsHighContrast)
         {
             _captureStatusPill.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
@@ -6330,37 +6756,40 @@ public sealed class MainWindow : Window
     private void UpdateResponsiveLayouts(double availableWidth)
     {
         var compact = availableWidth < 680;
+        foreach (var (panel, stackBelow) in _settingActionPanels)
+        {
+            panel.Orientation = availableWidth < stackBelow ? Orientation.Vertical : Orientation.Horizontal;
+        }
+
         foreach (var layout in _settingCardLayouts)
         {
             layout.Grid.ColumnDefinitions.Clear();
             layout.Grid.RowDefinitions.Clear();
+            layout.Grid.ColumnDefinitions.Add(new ColumnDefinition());
             if (compact)
             {
-                layout.Grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
-                layout.Grid.ColumnDefinitions.Add(new ColumnDefinition());
                 layout.Grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 layout.Grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                Grid.SetColumn(layout.Texts, 1);
+                Grid.SetColumn(layout.Texts, 0);
                 Grid.SetRow(layout.Texts, 0);
-                Grid.SetColumn(layout.Action, 1);
+                Grid.SetColumn(layout.Action, 0);
                 Grid.SetRow(layout.Action, 1);
-                layout.Action.Margin = new Thickness(0, 8, 0, 0);
-                Grid.SetRowSpan((FrameworkElement)layout.Grid.Children[0], 2);
+                layout.Action.Margin = new Thickness(0, 6, 0, 0);
+                layout.Action.MaxWidth = Math.Min(layout.MaxActionWidth, Math.Max(0, availableWidth));
             }
             else
             {
-                layout.Grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
-                layout.Grid.ColumnDefinitions.Add(new ColumnDefinition());
                 layout.Grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                Grid.SetColumn(layout.Texts, 1);
+                Grid.SetColumn(layout.Texts, 0);
                 Grid.SetRow(layout.Texts, 0);
-                Grid.SetColumn(layout.Action, 2);
+                Grid.SetColumn(layout.Action, 1);
                 Grid.SetRow(layout.Action, 0);
                 layout.Action.Margin = new Thickness(0);
-                Grid.SetRowSpan((FrameworkElement)layout.Grid.Children[0], 1);
+                layout.Action.MaxWidth = layout.MaxActionWidth;
             }
         }
 
+        LayoutHistoryAndSnippetPanels(availableWidth);
         if (_snippetDetailsCard is null)
         {
             return;
@@ -6368,7 +6797,7 @@ public sealed class MainWindow : Window
 
         _snippetLayoutGrid.ColumnDefinitions.Clear();
         _snippetLayoutGrid.RowDefinitions.Clear();
-        if (compact)
+        if (availableWidth < 700)
         {
             _snippetLayoutGrid.ColumnDefinitions.Add(new ColumnDefinition());
             _snippetLayoutGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -6387,40 +6816,69 @@ public sealed class MainWindow : Window
         }
     }
 
-    private UIElement SettingCard(string glyph, string titleKey, string descriptionKey, FrameworkElement control, bool showDescription = true)
+    private UIElement SettingCard(string titleKey, string descriptionKey, FrameworkElement control, bool showDescription = false, string? summaryKey = null)
     {
         if (control is Control controlElement)
         {
-            controlElement.MinWidth = control is ToggleSwitch ? 0 : 220;
+            if (control is ComboBox && double.IsNaN(controlElement.Width))
+            {
+                controlElement.MinWidth = 180;
+            }
         }
 
         ApplySettingControlAutomation(control, titleKey, descriptionKey);
         control.HorizontalAlignment = HorizontalAlignment.Right;
         var actionControl = control is ToggleSwitch toggle ? ToggleActionHost(toggle, titleKey, descriptionKey) : control;
+        var row = SettingsRowContent(titleKey, descriptionKey, actionControl, showDescription, summaryKey);
+        return new StackPanel { Spacing = 0, Children = { row, RowSeparator(0) } };
+    }
 
-        var grid = new Grid { ColumnSpacing = 14, VerticalAlignment = VerticalAlignment.Center };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
+    private Grid SettingsRowContent(string titleKey, string descriptionKey, FrameworkElement actionControl, bool showDescription, string? summaryKey = null)
+    {
+        var grid = new Grid
+        {
+            ColumnSpacing = 18,
+            Padding = new Thickness(0, 9, 0, 9),
+            MinHeight = 50,
+            VerticalAlignment = VerticalAlignment.Center
+        };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(IconCircle(glyph));
 
-        var texts = new StackPanel { Spacing = 3 };
-        texts.Children.Add(LocalizedText(titleKey, fontWeight: Microsoft.UI.Text.FontWeights.SemiBold));
+        var texts = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        var label = LocalizedText(titleKey, fontWeight: Microsoft.UI.Text.FontWeights.Normal, wrapping: TextWrapping.Wrap);
+        texts.Children.Add(label);
+        AttachSettingDetails(label, descriptionKey);
         if (showDescription)
         {
-            texts.Children.Add(DescriptionText(descriptionKey, fontSize: 12, wrapping: TextWrapping.Wrap));
+            texts.Children.Add(DescriptionText(summaryKey ?? descriptionKey, fontSize: 12, wrapping: TextWrapping.Wrap));
         }
-        else
-        {
-            texts.VerticalAlignment = VerticalAlignment.Center;
-        }
-        Grid.SetColumn(texts, 1);
         grid.Children.Add(texts);
-        Grid.SetColumn(actionControl, 2);
+        Grid.SetColumn(actionControl, 1);
         grid.Children.Add(actionControl);
-        _settingCardLayouts.Add((grid, texts, actionControl));
-        return Card(grid);
+        _settingCardLayouts.Add((grid, texts, actionControl, actionControl.MaxWidth));
+        return grid;
     }
+
+    private StackPanel SettingActionPanel(double stackBelow, HorizontalAlignment alignment = HorizontalAlignment.Right)
+    {
+        var panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = alignment,
+            VerticalAlignment = VerticalAlignment.Center,
+            Spacing = 8
+        };
+        _settingActionPanels.Add((panel, stackBelow));
+        return panel;
+    }
+
+    private Border FlatSettingsBlock(UIElement child) => new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        Padding = new Thickness(0, 10, 0, 12),
+        Child = child
+    };
 
     private void ApplySettingControlAutomation(FrameworkElement element, string titleKey, string descriptionKey)
     {
@@ -6444,6 +6902,16 @@ public sealed class MainWindow : Window
             return;
         }
 
+        if (element is Button button)
+        {
+            // Do not replace an action-specific accessible name (e.g. reset).
+            var actionName = AutomationProperties.GetName(button);
+            AutomationProperties.SetHelpText(button, helpText);
+            if (string.IsNullOrWhiteSpace(actionName)) actionName = button.Content as string ?? name;
+            ToolTipService.SetToolTip(button, $"{actionName}\n{helpText}");
+            return;
+        }
+
         if (element is Panel panel)
         {
             foreach (var child in panel.Children.OfType<FrameworkElement>())
@@ -6457,7 +6925,30 @@ public sealed class MainWindow : Window
     {
         AutomationProperties.SetName(control, name);
         AutomationProperties.SetHelpText(control, helpText);
-        ToolTipService.SetToolTip(control, name);
+        ToolTipService.SetToolTip(control, string.IsNullOrWhiteSpace(helpText) ? name : helpText);
+    }
+
+    private void AttachSettingDetails(FrameworkElement element, string descriptionKey)
+    {
+        _settingDetails.Add((element, descriptionKey));
+        ApplySettingDetails(element, _runtime.Translate(descriptionKey));
+    }
+
+    private static void ApplySettingDetails(FrameworkElement element, string detail)
+    {
+        AutomationProperties.SetHelpText(element, detail);
+        if (element is Button button && !string.IsNullOrWhiteSpace(AutomationProperties.GetName(button)))
+            ToolTipService.SetToolTip(element, $"{AutomationProperties.GetName(button)}\n{detail}");
+        else
+            ToolTipService.SetToolTip(element, detail);
+    }
+
+    private void RefreshSettingDetails()
+    {
+        foreach (var (element, key) in _settingDetails)
+            ApplySettingDetails(element, _runtime.Translate(key));
+        foreach (var (header, description) in _pageHeaderHelp)
+            ApplySettingDetails(header, description.Text);
     }
 
     private void RefreshSettingControlAutomation()
@@ -6559,7 +7050,7 @@ public sealed class MainWindow : Window
     private UIElement InfoLinkRow(string labelKey, string text, string url)
     {
         var grid = new Grid { ColumnSpacing = 16 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.Children.Add(DescriptionText(labelKey, wrapping: TextWrapping.Wrap));
         var link = new HyperlinkButton
@@ -6603,9 +7094,27 @@ public sealed class MainWindow : Window
             ColumnSpacing = 16,
             Padding = new Thickness(12, 7, 10, 7)
         };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
-
+        IconElement glyph = item.IconGlyph == RichTextIcon.Marker
+            ? RichTextIcon.Create(15)
+            : new FontIcon
+        {
+            Glyph = item.IconGlyph,
+            FontFamily = new FontFamily("Segoe Fluent Icons"),
+            FontSize = 15,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false
+        };
+        glyph.Foreground = DescriptionBrush();
+        glyph.IsHitTestVisible = false;
+        grid.Children.Add(glyph);
+        if (item.IconGlyph == RichTextIcon.Marker)
+        {
+            ToolTipService.SetToolTip(grid, item.FormatSummary);
+        }
         var texts = new StackPanel { Spacing = 3 };
+        Grid.SetColumn(texts, 1);
         texts.Children.Add(new TextBlock
         {
             Text = item.Preview,
@@ -6613,22 +7122,13 @@ public sealed class MainWindow : Window
         });
         texts.Children.Add(new TextBlock
         {
-            Text = item.FormatSummary,
+            Text = $"{item.FormatSummary}  ·  {item.CapturedAtText}",
             FontSize = 12,
             Foreground = DescriptionBrush(),
             TextTrimming = TextTrimming.CharacterEllipsis
         });
         grid.Children.Add(texts);
 
-        var capturedAt = new TextBlock
-        {
-            Text = item.CapturedAtText,
-            FontSize = 12,
-            Foreground = DescriptionBrush(),
-            VerticalAlignment = VerticalAlignment.Center,
-            TextAlignment = TextAlignment.Left
-        };
-        texts.Children.Add(capturedAt);
         return grid;
     }
 
@@ -6658,7 +7158,7 @@ public sealed class MainWindow : Window
 
             foreach (var option in _runtime.CreateHistoryContextOptions(id))
             {
-                flyout.Items.Add(CreateHistoryContextMenuItem(option));
+                flyout.Items.Add(CreateHistoryContextMenuItem(id, option));
             }
 
             if (flyout.Items.Count > 0)
@@ -6678,18 +7178,24 @@ public sealed class MainWindow : Window
             Text = option.Text,
             Icon = CreateHistoryContextIcon(option)
         };
-        menuItem.Click += async (_, _) => await ConfirmAndDeleteHistoryItemAsync(id);
+        menuItem.Click += async (_, _) =>
+        {
+            if (CanActOnSelectedHistory(id)) await ConfirmAndDeleteHistoryItemAsync(id);
+        };
         return menuItem;
     }
 
-    private static MenuFlyoutItem CreateHistoryContextMenuItem(QuickMenuPasteOption option)
+    private MenuFlyoutItem CreateHistoryContextMenuItem(string id, QuickMenuPasteOption option)
     {
         var menuItem = new MenuFlyoutItem
         {
             Text = option.Text,
             Icon = CreateHistoryContextIcon(option)
         };
-        menuItem.Click += (_, _) => option.Invoke();
+        menuItem.Click += (_, _) =>
+        {
+            if (CanActOnSelectedHistory(id)) option.Invoke();
+        };
         return menuItem;
     }
 
@@ -6717,30 +7223,23 @@ public sealed class MainWindow : Window
         };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
         grid.Children.Add(HistoryPreviewSlot(item, 84, 48, payloadOnDisk));
 
-        var label = new TextBlock
+        var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 3 };
+        labels.Children.Add(new TextBlock
         {
             Text = _runtime.Translate("ImagePreview"),
-            Foreground = DescriptionBrush(),
-            VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
-        };
-        Grid.SetColumn(label, 1);
-        grid.Children.Add(label);
-
-        var capturedAt = new TextBlock
+        });
+        labels.Children.Add(new TextBlock
         {
-            Text = item.CapturedAtText,
+            Text = $"{item.FormatSummary}  ·  {item.CapturedAtText}",
             FontSize = 12,
             Foreground = DescriptionBrush(),
-            VerticalAlignment = VerticalAlignment.Center,
-            TextAlignment = TextAlignment.Right
-        };
-        Grid.SetColumn(capturedAt, 2);
-        grid.Children.Add(capturedAt);
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        Grid.SetColumn(labels, 1);
+        grid.Children.Add(labels);
         return grid;
     }
 
@@ -6855,23 +7354,36 @@ public sealed class MainWindow : Window
 
     private UIElement PageHeader(TextBlock header, TextBlock description)
     {
+        AutomationProperties.SetHeadingLevel(header, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
+        _pageHeaderHelp.Add((header, description));
         return new StackPanel
         {
-            Spacing = 5,
             Margin = new Thickness(0, 0, 0, 8),
-            Children = { header, description }
+            Children = { header }
         };
     }
 
-    private UIElement SectionHeader(string key)
+    private UIElement SectionHeader(string key, bool isSubsection = false)
     {
-        var text = DescriptionText(
+        var text = LocalizedText(
             key,
-            fontSize: 15,
+            fontSize: isSubsection ? 15 : 18,
             fontWeight: Microsoft.UI.Text.FontWeights.SemiBold,
-            wrapping: TextWrapping.NoWrap);
-        text.Margin = new Thickness(1, 14, 0, -6);
-        return text;
+            wrapping: TextWrapping.Wrap);
+        AutomationProperties.SetHeadingLevel(text, isSubsection ? Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level3 : Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
+        var separator = new Border
+        {
+            Height = 1,
+            Background = SectionSeparatorBrush()
+        };
+        _sectionSeparators.Add(separator);
+        var section = new StackPanel
+        {
+            Spacing = 8,
+            Margin = new Thickness(0, isSubsection ? 12 : 24, 0, 0),
+            Children = { text, separator }
+        };
+        return section;
     }
 
     private TextBlock DescriptionText(
@@ -7036,6 +7548,9 @@ public sealed class MainWindow : Window
     private Brush RowSeparatorBrush() => HighContrastForegroundOr(
         IsDark ? "#3F3F3F" : "#EAECF0");
 
+    private Brush SectionSeparatorBrush() => HighContrastForegroundOr(
+        IsDark ? "#606060" : "#C5CAD1");
+
     private Brush DescriptionBrush() => HighContrastForegroundOr(
         IsDark ? "#D0D5DD" : "#344054");
 
@@ -7101,6 +7616,13 @@ public sealed class MainWindow : Window
 
     private static TextBlock Description() => new() { Foreground = Brush("#344054"), TextWrapping = TextWrapping.Wrap };
 
+    private static StackPanel FlatSettingsPage() => new()
+    {
+        Spacing = 0,
+        MaxWidth = SettingsPageMaxWidth,
+        HorizontalAlignment = HorizontalAlignment.Left
+    };
+
     private static StackPanel SettingsPage() => new()
     {
         Spacing = 18,
@@ -7118,9 +7640,10 @@ public sealed class MainWindow : Window
 
     private void RefreshAppLogoImage()
     {
-        _appLogoImage.Source = File.Exists(AppAssets.GetAppImagePath(_runtime.EffectiveTheme))
-            ? new BitmapImage(new Uri(AppAssets.GetAppImagePath(_runtime.EffectiveTheme)))
-            : null;
+        var path = AppAssets.GetAppImagePath(_runtime.EffectiveTheme);
+        var source = File.Exists(path) ? new BitmapImage(new Uri(path)) : null;
+        _appLogoImage.Source = source;
+        _aboutLogoImage.Source = source;
     }
 
     private static void SetComboSelection(ComboBox comboBox, string tag, bool refreshSelectionBox = false)
@@ -7195,7 +7718,8 @@ public sealed record HistoryItemViewModel(
     DateTimeOffset CapturedAt,
     string CapturedAtText,
     bool IsImage = false,
-    byte[]? ThumbnailImageBytes = null)
+    byte[]? ThumbnailImageBytes = null,
+    string IconGlyph = "\uE8D2")
 {
     public bool HasPreviewImage => ThumbnailImageBytes is { Length: > 0 };
 

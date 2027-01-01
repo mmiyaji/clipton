@@ -135,6 +135,19 @@ public sealed record HotkeyGesture(HotkeyModifiers Modifiers, string Key)
         return true;
     }
 
+    /// <summary>New user assignments must avoid Windows-reserved gestures.
+    /// Legacy saved text still parses exactly as before.</summary>
+    public bool IsAvailableForNewAssignment()
+    {
+        if (Modifiers.HasFlag(HotkeyModifiers.Windows) || Key.Equals("F12", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (Modifiers == HotkeyModifiers.Alt && Key is "F4" or "SPACE")
+            return false;
+        if (Modifiers == HotkeyModifiers.Control && Key is "A" or "C" or "V" or "X" or "Y" or "Z")
+            return false;
+        return IsSafeModifierCombination(Modifiers) && IsSupportedKey(Key);
+    }
+
     private static bool IsSafeModifierCombination(HotkeyModifiers modifiers)
     {
         return modifiers.HasFlag(HotkeyModifiers.Control)

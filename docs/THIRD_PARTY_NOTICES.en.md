@@ -1,6 +1,6 @@
 # Clipton Third-Party Notices
 
-Last updated: 2026-11-01
+Last updated: 2027-01-01
 
 Clipton includes or depends on the third-party software listed below. Each component is provided under its own license, which is reproduced or referenced here. These notices do not change the terms that apply to those components.
 
@@ -54,3 +54,39 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ## Fonts and icons
 
 Clipton uses the Segoe UI and Segoe Fluent Icons fonts that are installed with Windows. They are not distributed with Clipton.
+
+## Lucide Icons
+
+Component: text-initial icon (vector outline converted from the official 24-pixel SVG).
+
+Source: https://github.com/lucide-icons/lucide/blob/main/icons/text-initial.svg
+
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+## Buy Me a Coffee brand asset
+
+The optional donation button uses the unmodified official Buy Me a Coffee
+brand-kit image `bmc-button.png` (SHA-256
+`7ee5bd18f7bdacae90d11abc9e810f6d41c8c8b149f50ddc96afeb28d3d08149`).
+Source: https://buymeacoffee.com/brand (official downloadable Logo & Graphics kit).
+Buy Me a Coffee's own guidance describes downloading and linking the image to
+a creator profile: https://help.buymeacoffee.com/en/articles/3473464-how-do-i-add-buy-me-a-coffee-button-on-twitch .
+Buy Me a Coffee name and artwork belong to their respective owner; the image is
+not licensed under Clipton's source-code license or claimed as Clipton artwork.
+The image is stored locally, and the app opens the existing creator profile only
+after the user activates the donation button.

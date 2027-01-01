@@ -87,7 +87,8 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
     private readonly CultureInfo _culture;
     private readonly Grid _root = new();
     private readonly Border _menuCard = new();
-    private readonly StackPanel _itemHost = new() { Spacing = 6 };
+    private readonly StackPanel _itemHost = new() { Spacing = 0 };
+    private Button? _pasteSelectedButton;
     private readonly TextBox _searchBox = new();
     private readonly Dictionary<HeaderFilter, ToggleButton> _filterButtons = [];
     private readonly Border _previewCard = new();
@@ -428,15 +429,6 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         _menuCard.Child = BuildMenuPanel();
         _root.Children.Add(_menuCard);
 
-        _root.Children.Add(new Border
-        {
-            Height = 2,
-            Background = Brush(_palette.TopEdge),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Top,
-            IsHitTestVisible = false
-        });
-
         _loadingRing.Foreground = Brush(_palette.LoadingRingForeground);
         var loadingPanel = new StackPanel
         {
@@ -552,8 +544,8 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
         var toolbar = new Grid
         {
-            Height = 42,
-            Margin = new Thickness(0, 0, 0, 8),
+            Height = 38,
+            Margin = new Thickness(0, 0, 0, 6),
             Background = new SolidColorBrush(Colors.Transparent)
         };
         toolbar.PointerPressed += OnHeaderPointerPressed;
@@ -627,9 +619,9 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         var allHistoryButton = new Button
         {
             Content = _showAllHistoryText,
-            Height = 52,
+            Height = 36,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Margin = new Thickness(0, 8, 0, 0),
+            Margin = new Thickness(0),
             Background = Brush(_palette.AllHistoryBackground),
             BorderBrush = Brush(_palette.AllHistoryBorder),
             Foreground = Brush(_palette.AllHistoryForeground)
@@ -646,7 +638,24 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         _shortcutHint.Foreground = Brush(_palette.AllHistoryForeground);
         _shortcutHint.TextWrapping = TextWrapping.Wrap;
         _shortcutHint.Margin = new Thickness(4, 4, 4, 0);
-        var footer = new StackPanel { Children = { _shortcutHint, allHistoryButton } };
+        var footerActions = new Grid { ColumnSpacing = 6, Margin = new Thickness(0, 6, 0, 0) };
+        footerActions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footerActions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.45, GridUnitType.Star) });
+        _pasteSelectedButton = new Button
+        {
+            Content = _pasteText,
+            Height = 36,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            IsEnabled = false
+        };
+        if (Application.Current.Resources["AccentButtonStyle"] is Style pasteStyle) _pasteSelectedButton.Style = pasteStyle;
+        AutomationProperties.SetName(_pasteSelectedButton, _pasteText);
+        AutomationProperties.SetAutomationId(_pasteSelectedButton, "RichQuickMenuPasteSelectedButton");
+        _pasteSelectedButton.Click += (_, _) => InvokeSelected();
+        footerActions.Children.Add(_pasteSelectedButton);
+        Grid.SetColumn(allHistoryButton, 1);
+        footerActions.Children.Add(allHistoryButton);
+        var footer = new StackPanel { Children = { footerActions, _shortcutHint } };
         Grid.SetRow(footer, 3);
         panel.Children.Add(footer);
 
@@ -729,7 +738,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
             || IsDown(VirtualKey.Menu)
             || IsDown(VirtualKey.LeftWindows)
             || IsDown(VirtualKey.RightWindows);
-        if (MatchesShortcut(_shortcuts.Search, args.Key, ctrl, hasNonCtrlShortcutModifier))
+        if (ctrl && MatchesShortcut(_shortcuts.Search, args.Key, ctrl, hasNonCtrlShortcutModifier))
         {
             args.Handled = true;
             HideSearch();
@@ -1050,6 +1059,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         if (_visibleItems.Count == 0)
         {
             _selectedIndex = 0;
+            UpdatePasteButton();
             _scrollViewer?.ChangeView(null, 0, null, disableAnimation: true);
             _ = UpdatePreviewAsync(null);
             UpdateToolbarSelection();
@@ -1091,14 +1101,14 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
 
     private (FrameworkElement Host, Button Button) BuildItemCard(QuickMenuItem item, int index)
     {
-        var cardHeight = item.HasIconImage ? 76d : 56d;
+        var cardHeight = item.HasIconImage ? 68d : 54d;
         var button = new Button
         {
             Height = cardHeight,
-            CornerRadius = new CornerRadius(7),
-            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(3),
+            BorderThickness = new Thickness(0, 0, 0, 1),
             BorderBrush = Brush(_palette.ItemBorder),
-            Background = Brush(_palette.ItemBackground),
+            Background = Brush(_palette.MenuBackground),
             Padding = new Thickness(8),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -1130,7 +1140,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
     private UIElement BuildItemContent(QuickMenuItem item)
     {
         var hasThumbnail = item.HasIconImage;
-        var iconWidth = hasThumbnail ? 84d : 26d;
+        var iconWidth = hasThumbnail ? 70d : 26d;
         var grid = new Grid { ColumnSpacing = 10 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(iconWidth) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1139,7 +1149,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         var iconFrame = new Border
         {
             Width = iconWidth,
-            Height = hasThumbnail ? 60 : 26,
+            Height = hasThumbnail ? 50 : 26,
             VerticalAlignment = VerticalAlignment.Center,
             CornerRadius = new CornerRadius(5),
             Background = hasThumbnail ? Brush(_palette.ItemIconBackground) : null,
@@ -1150,9 +1160,9 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         var textPanel = new StackPanel
         {
             VerticalAlignment = VerticalAlignment.Center,
-            Spacing = 4
+            Spacing = 2
         };
-        textPanel.Children.Add(Text(item.Title, 15, 0.96, Microsoft.UI.Text.FontWeights.SemiBold));
+        textPanel.Children.Add(Text(item.Title, 14, 0.96, Microsoft.UI.Text.FontWeights.Normal));
         textPanel.Children.Add(Text(CreateItemSubtitle(item), 12, 0.66));
         Grid.SetColumn(textPanel, 1);
         grid.Children.Add(textPanel);
@@ -1174,8 +1184,8 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         button.Width = 34;
         button.Height = 34;
         button.Margin = new Thickness(0);
-        button.Background = Brush(_palette.ItemBackground);
-        button.BorderBrush = Brush(_palette.ItemBackground);
+        button.Background = new SolidColorBrush(Colors.Transparent);
+        button.BorderBrush = new SolidColorBrush(Colors.Transparent);
         AutomationProperties.SetHelpText(button, _pasteOptionsHelpText);
         button.Click += (_, _) => ShowPasteOptions(item, button);
         return button;
@@ -1352,15 +1362,22 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         }
 
         var glyph = item.IsFolder && item.IconGlyph == ">" ? GetFallbackGlyph(item) : item.IconGlyph ?? GetFallbackGlyph(item);
-        return new FontIcon
+        IconElement icon = glyph == RichTextIcon.Marker
+            ? RichTextIcon.Create(17)
+            : new FontIcon
         {
             Glyph = glyph,
             FontFamily = new FontFamily(item.IconFontFamily ?? "Segoe Fluent Icons"),
             FontSize = 17,
-            Foreground = Brush(_palette.IconForeground),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
+        icon.Foreground = Brush(_palette.IconForeground);
+        if (item.KindLabel == "R" && !string.IsNullOrWhiteSpace(item.Subtitle))
+        {
+            ToolTipService.SetToolTip(icon, item.Subtitle);
+        }
+        return icon;
     }
 
     // Keyboard navigation scrolls the list, which slides other cards under a
@@ -1398,6 +1415,7 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         ApplyItemSelectionStyle(_lastStyledSelectedIndex, selected: false);
         ApplyItemSelectionStyle(_selectedIndex, selected: true);
         _lastStyledSelectedIndex = _selectedIndex;
+        UpdatePasteButton();
 
         if (_searchBox.Visibility != Visibility.Visible)
         {
@@ -1416,6 +1434,14 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         _ = UpdatePreviewAsync(GetSelectedItem());
     }
 
+    private void UpdatePasteButton()
+    {
+        if (_pasteSelectedButton is not null)
+        {
+            _pasteSelectedButton.IsEnabled = GetSelectedItem() is { IsEnabled: true, IsFolder: false, HasPasteOptions: true };
+        }
+    }
+
     private void ApplyItemSelectionStyle(int index, bool selected)
     {
         if (index < 0 || index >= _itemCards.Count)
@@ -1424,8 +1450,8 @@ internal sealed class RichQuickMenuWindow : Window, IQuickMenuHostWindow
         }
 
         _itemCards[index].BorderBrush = selected ? Brush(_palette.ItemSelectedBorder) : Brush(_palette.ItemBorder);
-        _itemCards[index].BorderThickness = selected ? new Thickness(2) : new Thickness(1);
-        _itemCards[index].Background = selected ? Brush(_palette.ItemSelectedBackground) : Brush(_palette.ItemBackground);
+        _itemCards[index].BorderThickness = selected ? new Thickness(1) : new Thickness(0, 0, 0, 1);
+        _itemCards[index].Background = selected ? Brush(_palette.ItemSelectedBackground) : Brush(_palette.MenuBackground);
     }
 
     private async Task UpdatePreviewAsync(QuickMenuItem? item)

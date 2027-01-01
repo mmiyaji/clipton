@@ -10,6 +10,8 @@ internal static class AppAssets
 
     public static string AppImagePath => Path.Combine(AppContext.BaseDirectory, "Assets", "Clipton.png");
 
+    public static string DonationImagePath => Path.Combine(AppContext.BaseDirectory, "Assets", "BuyMeACoffee.png");
+
     public static string AppImageDarkPath => Path.Combine(AppContext.BaseDirectory, "Assets", "CliptonDark.png");
 
     public static string TrayIconPath => Path.Combine(AppContext.BaseDirectory, "Assets", "CliptonTray.ico");

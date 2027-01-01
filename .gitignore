@@ -487,3 +487,4 @@ $RECYCLE.BIN/
 !docs/images/store/*.png
 !docs/images/site/*.png
 !packaging/Clipton.Package/Images/*.png
+!src/Clipton.WinUI/Assets/BuyMeACoffee.png
