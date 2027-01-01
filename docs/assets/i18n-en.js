@@ -96,5 +96,5 @@ window.CLIPTON_EN = {
  "foot.author": "Author's website",
  "grp.docs": "Documents",
  "download.github": "Download from GitHub",
- "download.channel": "Screenshots and release notes show GitHub version 27.102.1. The Microsoft Store version will be updated after certification and rollout."
+ "download.channel": "Version 27.102.1 is available from both GitHub Releases and Microsoft Store."
 };
