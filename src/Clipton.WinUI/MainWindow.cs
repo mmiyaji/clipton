@@ -168,6 +168,8 @@ public sealed class MainWindow : Window
     private readonly ToggleSwitch _startupToggle = CompactToggle();
     private readonly ToggleSwitch _hideSettingsWindowOnStartupToggle = CompactToggle();
     private readonly ToggleSwitch _pauseCaptureToggle = CompactToggle();
+    private readonly Button _savePausedCaptureButton = new();
+    private readonly TextBlock _capturePausePendingText = Description();
     private readonly ToggleSwitch _diagnosticLoggingToggle = CompactToggle();
     private readonly ToggleSwitch _autoCheckStoreUpdatesToggle = CompactToggle();
     private readonly ToggleSwitch _persistHistoryToggle = CompactToggle();
@@ -1806,6 +1808,13 @@ public sealed class MainWindow : Window
         }
 
         _historySettingsPage.Children.Add(SettingCard("PauseCapture", "PauseCaptureDescription", _pauseCaptureToggle, showDescription: true));
+        _capturePausePendingText.Visibility = Visibility.Collapsed;
+        _capturePausePendingText.TextWrapping = TextWrapping.Wrap;
+        _historySettingsPage.Children.Add(_capturePausePendingText);
+        _savePausedCaptureButton.Visibility = Visibility.Collapsed;
+        _savePausedCaptureButton.Click += async (_, _) => await SaveHistoryOptionsAsync();
+        SetAutomationId(_savePausedCaptureButton, "SavePausedCaptureButton");
+        _historySettingsPage.Children.Add(_savePausedCaptureButton);
         _historySettingsPage.Children.Add(BuildExcludedCaptureApplicationsCard());
         _clipboardCaptureDelayBox.Width = 180;
         foreach (var delay in new[] { 0, 50, 100, 150, 250, 500, 1000 })
@@ -3882,9 +3891,15 @@ public sealed class MainWindow : Window
                 }
             }
 
-            if (_runtime.Settings.PauseCapture != _pauseCaptureToggle.IsOn)
+            if (_runtime.Settings.PauseCapture != _pauseCaptureToggle.IsOn || _runtime.PauseCaptureNeedsSave)
             {
-                _runtime.SetPauseCapture(_pauseCaptureToggle.IsOn);
+                if (!_runtime.SetPauseCapture(_pauseCaptureToggle.IsOn))
+                {
+                    RefreshTexts();
+                    await ShowMessageDialogAsync(_runtime.Translate("PauseCapture"),
+                        _runtime.Translate("CapturePauseSaveFailed"), _runtime.Translate("Close"));
+                    return;
+                }
             }
 
             if (_runtime.Settings.PersistEncryptedHistory != _persistHistoryToggle.IsOn)
@@ -3904,6 +3919,13 @@ public sealed class MainWindow : Window
 
             RefreshItems();
             UpdateCaptureStatus();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            AppDiagnostics.Log(ex, "Save history options");
+            RefreshTexts();
+            await ShowMessageDialogAsync(_runtime.Translate("HistorySettings"),
+                _runtime.Translate("HistoryOptionsSaveFailed"), _runtime.Translate("Close"));
         }
         finally
         {
@@ -4124,8 +4146,14 @@ public sealed class MainWindow : Window
     {
         var t = _runtime.Translate;
         _captureStatusText.Text = $"{t("PauseCapture")}: {t("ToggleOn")}";
+        _savePausedCaptureButton.Content = t("SavePausedCapture");
+        _savePausedCaptureButton.Visibility = _runtime.PauseCaptureNeedsSave ? Visibility.Visible : Visibility.Collapsed;
+        _capturePausePendingText.Text = t("CapturePauseSaveFailed");
+        _capturePausePendingText.Visibility = _savePausedCaptureButton.Visibility;
+        AutomationProperties.SetName(_savePausedCaptureButton, t("SavePausedCapture"));
+        ToolTipService.SetToolTip(_savePausedCaptureButton, t("CapturePauseSaveFailed"));
         AutomationProperties.SetName(_captureStatusPill, $"{_captureStatusText.Text} · {t("HistorySettings")}");
-        ToolTipService.SetToolTip(_captureStatusPill, t("HistorySettings"));
+        ToolTipService.SetToolTip(_captureStatusPill, _runtime.PauseCaptureNeedsSave ? t("CapturePauseSaveFailed") : t("HistorySettings"));
         UpdateNavigationPaneFooterVisibility();
     }
 

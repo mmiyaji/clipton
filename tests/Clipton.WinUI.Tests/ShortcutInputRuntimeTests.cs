@@ -162,7 +162,21 @@ public sealed class ShortcutInputRuntimeTests
         }
         Assert.Equal(ShortcutInputResult.Valid, runtime.ApplyHotkey(next, Register));
         Assert.Equal(next, store.Load().Hotkey);
-        Assert.Equal(new[] { next, old }, calls);
+        Assert.Equal(new[] { next, old, next }, calls);
+    }
+
+    [Fact]
+    public void SavedHotkeyRetriesNativeRegistrationAfterStartupConflict()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "clipton-shortcut-runtime-tests", Guid.NewGuid().ToString("N"));
+        using var runtime = new CliptonRuntime(directory, isSafeMode: true);
+        var saved = runtime.Settings.Hotkey;
+        var attempts = 0;
+        Assert.Equal(ShortcutInputResult.Conflict, runtime.ApplyHotkey(saved, _ => { attempts++; return false; }));
+        Assert.Equal(ShortcutInputResult.Valid, runtime.ApplyHotkey(saved, _ => { attempts++; return true; }));
+        Assert.Equal(2, attempts);
+        Assert.Equal(saved, runtime.Settings.Hotkey);
+        Assert.False(runtime.HotkeyNeedsSave);
     }
 
     [Fact]

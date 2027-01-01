@@ -70,9 +70,17 @@ dotnet publish src\Clipton.WinUI -c Release -r win-x64 -p:CliptonPortable=true -
 
 The Store package and development builds are unchanged. Third-party licenses are listed in [docs/THIRD_PARTY_NOTICES.en.md](docs/THIRD_PARTY_NOTICES.en.md) and shipped as `THIRD-PARTY-NOTICES.txt`.
 
+To create the public portable ZIP from a fresh publish directory (without debug symbols or any user data), package the exact restored runtime licenses and notices too. This helper requires PowerShell 7 (`pwsh`):
+
+```powershell
+pwsh -File .\tools\ci\package-portable.ps1 -PublishDirectory <output> -OutputZip <release-folder>\Clipton-1.0.3-win-x64-portable.zip
+```
+
+The script records package versions and hashes in `licenses/LICENSES-MANIFEST.json`, rejects unreviewed dependencies, and writes `SHA256SUMS.txt`. The Windows SDK .NET projection package contains a license URL rather than a standalone license file; its exact NuGet metadata is included. The portable archive is unsigned.
+
 ## Store readiness
 
-The current release is `1.0.0`. The WinUI packaging project produces the Store upload bundle, and `tools\ci\verify-store-package.ps1` verifies package structure plus all seven shipped UI languages. Microsoft Store submission still requires final Partner Center metadata, clean-profile installation, and WACK validation.
+The current release candidate is `1.0.3`; the preceding GitHub release is `1.0.2`. The WinUI packaging project produces the Store upload bundle, and `tools\ci\verify-store-package.ps1` verifies package structure plus all seven shipped UI languages. Microsoft Store submission still requires final Partner Center metadata, clean-profile installation, and WACK validation.
 
 - Store preparation checklist: [docs/STORE_PREP.md](docs/STORE_PREP.md)
 - Store listing draft: [docs/STORE_LISTING.md](docs/STORE_LISTING.md)

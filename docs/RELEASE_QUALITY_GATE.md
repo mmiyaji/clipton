@@ -1,4 +1,4 @@
-# Clipton 1.0.2 release quality gate
+# Clipton 1.0.3 release quality gate
 
 This is a release candidate check, not authorization to upload or publish.
 

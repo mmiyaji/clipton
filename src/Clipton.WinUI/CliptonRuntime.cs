@@ -129,6 +129,12 @@ public sealed class CliptonRuntime : IDisposable
         DataDirectory = appData;
         IsSafeMode = isSafeMode;
         Settings = _settingsStore.Load();
+        // A pending privacy stop survives a locked settings file and restart.
+        if (HasPauseCaptureMarker())
+        {
+            Settings.PauseCapture = true;
+            _pauseCaptureNeedsSave = true;
+        }
         AppDiagnostics.Configure(Settings.DiagnosticLoggingEnabled || AppProfiler.Enabled);
         AppProfiler.Mark("Settings loaded.");
         History = new ClipboardHistory(Settings.MaxHistoryItems);
@@ -918,10 +924,89 @@ public sealed class CliptonRuntime : IDisposable
         _historyAccessLockTimer = null;
     }
 
-    public void SetPauseCapture(bool paused)
+    private volatile bool _pauseCaptureTransition;
+    private bool _pauseCaptureNeedsSave;
+    private string PauseCaptureMarkerPath => Path.Combine(DataDirectory, "capture-paused.pending");
+    internal bool PauseCaptureNeedsSave => _pauseCaptureNeedsSave;
+    internal bool IsCapturePaused => _pauseCaptureTransition || Settings.PauseCapture;
+
+    private bool HasPauseCaptureMarker()
     {
-        Settings.PauseCapture = paused;
-        SaveSettings();
+        try
+        {
+            // Existence is sufficient. An unreadable marker must not be
+            // interpreted as consent to resume clipboard capture.
+            File.GetAttributes(PauseCaptureMarkerPath);
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        catch (IOException) { return true; }
+        catch (UnauthorizedAccessException) { return true; }
+    }
+
+    private void EnsurePauseCaptureMarker()
+    {
+        Directory.CreateDirectory(DataDirectory);
+        // CreateNew is atomic; even an empty marker means paused. Flush the
+        // intent before saving, and never replace an existing pending marker.
+        FileStream marker;
+        try
+        {
+            marker = new FileStream(PauseCaptureMarkerPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+        }
+        catch (IOException) when (File.Exists(PauseCaptureMarkerPath))
+        {
+            // A prior stop/unfinished resume still protects the next launch.
+            return;
+        }
+        using (marker)
+        {
+            marker.WriteByte(1);
+            marker.Flush(flushToDisk: true);
+        }
+    }
+
+    public bool SetPauseCapture(bool paused)
+    {
+        // While changing the setting, neither a background clipboard read nor
+        // a queued UI commit may resume capture before durable success.
+        _pauseCaptureTransition = true;
+        try
+        {
+            // Stop immediately, before touching disk. A pending marker also
+            // guards a crash between saving a resume and clearing the marker.
+            Settings.PauseCapture = true;
+            try { EnsurePauseCaptureMarker(); }
+            catch (Exception markerError) when (markerError is IOException or UnauthorizedAccessException)
+            {
+                if (!paused) throw;
+                // A normal durable pause can still succeed if creating the
+                // marker fails. The failure path below warns if neither works.
+                AppDiagnostics.Log(markerError, "Create capture pause marker");
+            }
+            Settings.PauseCapture = paused;
+            SaveSettings();
+            File.Delete(PauseCaptureMarkerPath);
+            _pauseCaptureNeedsSave = false;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Settings.PauseCapture = true;
+            _pauseCaptureNeedsSave = true;
+            AppDiagnostics.Log(ex, "Save capture pause");
+            try { EnsurePauseCaptureMarker(); }
+            catch (Exception markerError) when (markerError is IOException or UnauthorizedAccessException)
+            {
+                AppDiagnostics.Log(markerError, "Save capture pause marker");
+            }
+            return false;
+        }
+        finally
+        {
+            _pauseCaptureTransition = false;
+        }
     }
 
     public void SetExcludedCaptureApplicationPatterns(IEnumerable<string>? patterns)
@@ -1736,8 +1821,10 @@ public sealed class CliptonRuntime : IDisposable
         if (!same && (!gesture.IsAvailableForNewAssignment()
             || QuickMenuShortcutPolicy.ConflictsWithGlobal(Settings.QuickMenuShortcuts, gesture.ToString())))
             return ShortcutInputResult.Invalid;
+        // A saved gesture may not actually be registered after startup conflicts.
+        // HotkeyRegistrationState makes an already-active gesture a no-op.
+        if (!register(gesture)) return ShortcutInputResult.Conflict;
         if (same && !_hotkeyNeedsSave) return ShortcutInputResult.Valid;
-        if (!same && !register(gesture)) return ShortcutInputResult.Conflict;
         Settings.Hotkey = gesture.ToString();
         try
         {
@@ -2190,7 +2277,7 @@ public sealed class CliptonRuntime : IDisposable
 
     private ClipboardCaptureResult? CaptureClipboardSnapshotCore()
     {
-        if (Settings.PauseCapture)
+        if (IsCapturePaused)
         {
             return null;
         }
@@ -2199,6 +2286,7 @@ public sealed class CliptonRuntime : IDisposable
         ClipboardOriginMetadata? origin = null;
         var snapshot = ClipboardBridge.Capture((owner, currentSequence) =>
         {
+            if (IsCapturePaused) return false;
             sequence = currentSequence;
             if (sequence != 0 && (sequence == Volatile.Read(ref _lastCapturedClipboardSequence)
                 || sequence == Volatile.Read(ref _lastCutClipboardSequence)))
@@ -2363,7 +2451,7 @@ public sealed class CliptonRuntime : IDisposable
 
     private bool CommitCapturedClipboard(ClipboardCaptureResult result)
     {
-        if (IsExiting || Settings.PauseCapture ||
+        if (IsExiting || IsCapturePaused ||
             !CanCaptureFrom(Settings.ExcludedCaptureApplicationPatterns, result.Origin?.ApplicationName))
         {
             return false;
